@@ -297,18 +297,36 @@ export async function toStream(target, format, options, errorListener) {
 	// calls its internal canvasToBlob(canvas) with no options at all, so `type` and `quality` are
 	// silently dropped and every result is a PNG at quality 1 - asking it for a JPEG returns a PNG.
 	// Doing the canvas-to-blob step here is what makes ToJpegBytesAsync and Quality actually work.
-	// Upstreamed as https://github.com/bubkoo/html-to-image/pull/590; once a vendored release
-	// contains it, this can call library.toBlob (through captureStable) instead.
+	// Even once https://github.com/bubkoo/html-to-image/pull/590 ships, keep this step: upstream's
+	// canvasToBlob calls canvas.toBlob, which encodeCanvas() below avoids.
 	const canvas = await captureStable(() => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
 	const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
 	const quality = typeof resolvedOptions.quality === 'number' ? resolvedOptions.quality : 1;
 
-	const blob = await new Promise(resolve => canvas.toBlob(resolve, mimeType, quality));
-	if (!blob) {
-		throw new Error(`The browser produced no ${mimeType} blob for the requested element.`);
+	return encodeCanvas(canvas, mimeType, quality);
+}
+
+/**
+ * Encodes the canvas with toDataURL and decodes the data URL into a Blob - never canvas.toBlob.
+ * In the Android WebView canvas.toBlob took 4.2 s to encode a 1812 x 2764 PNG that toDataURL encoded
+ * in 0.1 s, to the same bytes (Pixel 6, WebView 159) - 4.2 s of the 5.5 s a .NET MAUI app waited
+ * for its share image.
+ */
+function encodeCanvas(canvas, mimeType, quality) {
+	const dataUrl = canvas.toDataURL(mimeType, quality);
+	const payloadStart = dataUrl.indexOf(',') + 1;
+	// A canvas with no pixels encodes to "data:," - there is no image to return.
+	if (payloadStart === dataUrl.length) {
+		throw new Error(`The browser produced no ${mimeType} image for the requested element.`);
 	}
 
-	return blob;
+	const binary = atob(dataUrl.slice(payloadStart));
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+
+	return new Blob([bytes], { type: mimeType });
 }
 
 export async function getFontEmbedCss(target, options, errorListener) {

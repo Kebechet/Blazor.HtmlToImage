@@ -22,8 +22,8 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;html-to-image;screenshot;png;jpeg;svg;dom-to-image;canvas;share</PackageTags>
     <!-- First three parts track the bundled html-to-image release; the fourth is this wrapper's own revision. -->
-    <Version>1.11.13.4</Version>
-    <PackageReleaseNotes>Fixed: an image served with its Content-Type header twice was embedded broken and failed the capture with a bare [object Event] in Chromium engines. .NET MAUI's BlazorWebView does this on Android for every static file, so any capture containing one of the app's own images failed there. The vendored html-to-image 1.11.13 carries the upstream fix https://github.com/bubkoo/html-to-image/pull/602 until a release contains it.</PackageReleaseNotes>
+    <Version>1.11.13.5</Version>
+    <PackageReleaseNotes>Fixed: ToPngBytesAsync and ToJpegBytesAsync were slow in the Android WebView, so in every .NET MAUI app on Android. They encoded the canvas with canvas.toBlob, which took 4.2 s there for a 1812 x 2764 PNG; they now encode with toDataURL, which took 0.1 s for the same bytes.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
