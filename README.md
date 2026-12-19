@@ -175,7 +175,7 @@ Three options are reshaped because their upstream form is a JavaScript value tha
 
 Coverage is measured against html-to-image's published type definitions - `lib/index.d.ts` for entry points, `lib/types.d.ts` for the `Options` interface - excluding underscore-prefixed internals. Re-checked on every upstream version bump.
 
-### Two deliberate deviations from upstream
+### Three deliberate deviations from upstream
 
 ⚠️ **`ToPixelDataAsync` does not call upstream's `toPixelData`, and returns `PixelData` rather than bare bytes.**
 
@@ -185,7 +185,11 @@ Upstream's `toPixelData` reads `getImageData` at the element's CSS size from a c
 
 Upstream's `toBlob` forwards its options to `toCanvas` but then calls its own internal `canvasToBlob(canvas)` with **no options at all**, so `type` and `quality` are silently dropped - asking it for a JPEG returns a PNG at quality 1. This wrapper calls `toCanvas` and does the canvas-to-blob step itself, which is what makes `ToJpegBytesAsync` return real JPEG bytes and `Quality` take effect. Pinned by the `Capture_JpegStory_ReturnsBytesWithAJpegSignature` browser test.
 
-Upstreamed as https://github.com/bubkoo/html-to-image/pull/590 - once that ships in a vendored release, the manual canvas-to-blob step in `toStream` can be replaced with upstream `toBlob` (keep the browser test either way).
+Upstreamed as https://github.com/bubkoo/html-to-image/pull/590. Keep the manual canvas-to-blob step even once that ships in a vendored release: upstream's `canvasToBlob` calls `canvas.toBlob`, which the next deviation avoids.
+
+⚠️ **`ToPngBytesAsync` and `ToJpegBytesAsync` never call `canvas.toBlob`.**
+
+They encode the canvas with `toDataURL` and decode the data URL into a `Blob`. In the Android WebView, and so in every .NET MAUI app on Android, `canvas.toBlob` took 4.2 s to encode a 1812 x 2764 PNG that `toDataURL` encoded in 0.1 s, to the same bytes (Pixel 6, WebView 159). Pinned by the `Capture_PngBytesWhileCanvasToBlobNeverCallsBack_StillReturnsThePng` browser test.
 
 ## Captures stall in hidden tabs - by upstream design
 

@@ -115,6 +115,35 @@ public sealed class CaptureTests
         _fixture.AssertNoJsErrors();
     }
 
+    /// <summary>
+    /// The byte path must never wait on <c>canvas.toBlob</c>: in the Android WebView it took 4.2 s to encode
+    /// a PNG that <c>toDataURL</c> encoded in 0.1 s. A <c>toBlob</c> that never calls back stands in for it.
+    /// The pixel-ratio story captures through <c>ToPngBytesAsync</c>, the method a share button calls.
+    /// </summary>
+    [Fact]
+    public async Task Capture_PngBytesWhileCanvasToBlobNeverCallsBack_StillReturnsThePng()
+    {
+        // Arrange
+        var canvas = await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await _fixture.Page.EvaluateAsync(
+            "() => { globalThis.__originalToBlob = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function () { }; }");
+
+        try
+        {
+            // Act
+            var state = await _fixture.CaptureAsync(canvas, "pixel-ratio");
+
+            // Assert
+            Assert.True(StoryState.Bool(state, "isPng"), $"Expected PNG magic bytes. State: {state}");
+            Assert.Equal(960, StoryState.Int(state, "width"));
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await _fixture.Page.EvaluateAsync("() => { HTMLCanvasElement.prototype.toBlob = globalThis.__originalToBlob; }");
+        }
+    }
+
     [Fact]
     public async Task Capture_SvgStory_ReturnsAnSvgDataUrl()
     {
