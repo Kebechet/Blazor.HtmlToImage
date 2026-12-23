@@ -350,6 +350,7 @@ async function runAll() {
     ['v13-stock', () => window.h2i_v13.toPng(root, opts)],
     ['v13-stabilized', () => stabilizedCapture(window.h2i_v13, root, opts)],
     ['v13-decodewait', () => decodeWaitCapture(window.h2i_v13, root, opts)],
+    ['v2-stock', () => window.htmlToImage.toPng(root, opts)],
     ['pkg-interop', async () => {
       const interopModule = await import('./html-to-image-interop.js');
       return interopText(await interopModule.toDataUrl(root, 'png', { pixelRatio: PIXEL_RATIO, backgroundColor: '#ffffff', skipFonts: true }, null));
@@ -487,7 +488,7 @@ async function runStress() {
   setStatus('STRESS DONE');
 }
 
-/// Runs captures back to back through the package's interop module, one attempt each, while the
+/// Runs captures back to back through the package's interop module while the
 /// driver sends Safari to the background and back. A 250 ms heartbeat shows whether JavaScript
 /// kept running while hidden; each capture records when it started and settled.
 async function runBackground() {
@@ -507,7 +508,7 @@ async function runBackground() {
     const capture = { start: Date.now(), visibilityAtStart: document.visibilityState };
     currentPhase = 'background-capture';
     try {
-      const dataUrl = await interopText(await interopModule.toDataUrl(root, 'png', { pixelRatio: PIXEL_RATIO, backgroundColor: '#ffffff', skipFonts: true, stabilizeAttempts: 1, captureTimeoutMs: 30000 }, null));
+      const dataUrl = await interopText(await interopModule.toDataUrl(root, 'png', { pixelRatio: PIXEL_RATIO, backgroundColor: '#ffffff', skipFonts: true }, null));
       capture.outcome = 'ok ' + dataUrl.length;
     } catch (error) {
       capture.outcome = 'error ' + String(error && error.message || error).substring(0, 160);
@@ -546,7 +547,13 @@ async function boot() {
     setStatus('loading v1.11.13');
     await loadScript('html-to-image-1.11.13.js');
     window.h2i_v13 = window.htmlToImage;
+    window.htmlToImage = undefined;
     report({ stage: 'v13-loaded', ok: typeof window.h2i_v13 === 'object' });
+
+    // Last, because the interop module uses the global.
+    setStatus('loading the shipped library');
+    await loadScript('html-to-image.js');
+    report({ stage: 'shipped-loaded', ok: typeof window.htmlToImage === 'object' });
 
     setStatus('ready');
     if (MODE === 'stress') {

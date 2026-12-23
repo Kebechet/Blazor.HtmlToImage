@@ -1,0 +1,2 @@
+# Shipped byte for byte: the README states its hash and VendoredBundleTests checks it.
+src/Blazor.HtmlToImage/wwwroot/html-to-image.js -text

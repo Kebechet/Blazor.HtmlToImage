@@ -8,13 +8,11 @@ namespace Kebechet.Blazor.HtmlToImage;
 /// does not have.
 /// </summary>
 /// <remarks>
-/// Upstream's <c>filter</c> is a JavaScript predicate and cannot cross JS interop as a delegate
-/// without a round-trip per DOM node. It is modelled instead as <see cref="ExcludeCssClasses"/>
-/// and <see cref="ExcludeSelector"/>, which the interop layer compiles into a single filter
-/// function. <c>fetchRequestInit</c> and <c>onImageErrorHandler</c> are not modelled.
+/// Upstream options that are JavaScript functions cannot cross JS interop without a round-trip per
+/// DOM node. The useful ones are modelled as data the interop layer compiles into a function:
+/// <see cref="ExcludeSelector"/> and <see cref="StylePropertiesBySelector"/>.
 /// <para>
-/// Upstream's <c>type</c> is not modelled either: only its <c>toBlob</c> reads it, and this wrapper
-/// never calls <c>toBlob</c>. The method you call decides the output format.
+/// Upstream's <c>type</c> is not modelled: the method you call decides the output format.
 /// </para>
 /// </remarks>
 public sealed class HtmlToImageOptions
@@ -50,25 +48,60 @@ public sealed class HtmlToImageOptions
     [JsonPropertyName("includeStyleProperties")]
     public string[]? IncludeStyleProperties { get; set; }
 
+    /// <summary>
+    /// Restricts style copying only for the elements a CSS selector matches, given as selector and
+    /// style properties. Copying every computed style of every element takes most of a capture's
+    /// time, so for hundreds of similar elements, such as the shapes of an SVG figure, naming the few
+    /// properties they use makes the capture much faster. An element matched by several selectors
+    /// keeps the properties of all of them; one matched by none keeps every style, or
+    /// <see cref="IncludeStyleProperties"/> when that is set.
+    /// </summary>
+    /// <remarks>
+    /// ⚠️ A property that is needed but not named is lost without an error. Compare the picture with
+    /// one captured without this option.
+    /// </remarks>
+    [JsonPropertyName("stylePropertiesBySelector")]
+    public Dictionary<string, string[]>? StylePropertiesBySelector { get; set; }
+
     /// <summary>JPEG quality between 0 and 1. Ignored by the PNG and SVG entry points.</summary>
     [JsonPropertyName("quality")]
     public double? Quality { get; set; }
+
+    /// <summary>
+    /// Print density written into a JPEG, in dots per inch from 1 to 65535. Ignored by the PNG and SVG entry
+    /// points. Makes large captures several seconds slower in the Android WebView.
+    /// </summary>
+    [JsonPropertyName("jpegDpi")]
+    public int? JpegDpi { get; set; }
 
     /// <summary>Appends the current time to requested URLs so caches are bypassed.</summary>
     [JsonPropertyName("cacheBust")]
     public bool? CacheBust { get; set; }
 
-    /// <summary>Uses the whole URL as the cache key instead of stripping its query string.</summary>
+    /// <summary>
+    /// Whether URLs that differ only in their query string are different resources. They are by default;
+    /// set false to load such a resource once and reuse it.
+    /// </summary>
     [JsonPropertyName("includeQueryParams")]
     public bool? IncludeQueryParams { get; set; }
 
     /// <summary>
-    /// Data URL substituted for any image that fails to load. Without it a failed image leaves a
-    /// blank area, and on some browsers aborts the whole capture.
-    /// See <see href="https://github.com/bubkoo/html-to-image/issues/314">html-to-image#314</see>.
+    /// Data URL substituted for an image that cannot be downloaded. An image that was downloaded but does
+    /// not decode is not replaced; <see cref="ShouldLeaveBrokenImagesBlank"/> decides what happens then.
     /// </summary>
     [JsonPropertyName("imagePlaceholder")]
     public string? ImagePlaceholder { get; set; }
+
+    /// <summary>
+    /// Leaves an image that cannot be loaded blank and completes the capture. By default such an image
+    /// fails the capture, with an error that names it.
+    /// </summary>
+    /// <remarks>
+    /// Subscribing to <see cref="IHtmlToImageService.ImageLoadFailed"/> only reports the image; it does
+    /// not change whether the capture fails.
+    /// </remarks>
+    [JsonPropertyName("shouldLeaveBrokenImagesBlank")]
+    public bool? ShouldLeaveBrokenImagesBlank { get; set; }
 
     /// <summary>
     /// Pixel ratio of the captured image. Defaults to the device's own ratio; set 1 to pin the
@@ -76,6 +109,13 @@ public sealed class HtmlToImageOptions
     /// </summary>
     [JsonPropertyName("pixelRatio")]
     public double? PixelRatio { get; set; }
+
+    /// <summary>
+    /// Waits until the page's web fonts have loaded before measuring the element. Set it when capturing
+    /// an element right after rendering it.
+    /// </summary>
+    [JsonPropertyName("waitForFonts")]
+    public bool? WaitForFonts { get; set; }
 
     /// <summary>Skips downloading and embedding web fonts. Much faster when the capture has no custom fonts.</summary>
     [JsonPropertyName("skipFonts")]
@@ -98,7 +138,7 @@ public sealed class HtmlToImageOptions
 
     /// <summary>
     /// Elements carrying any of these CSS classes are dropped from the capture, along with their
-    /// children. Compiled into upstream's <c>filter</c> predicate by the interop layer.
+    /// children. Compiled into upstream's <c>exclude</c> selectors by the interop layer.
     /// </summary>
     [JsonPropertyName("excludeCssClasses")]
     public string[]? ExcludeCssClasses { get; set; }
@@ -119,39 +159,29 @@ public sealed class HtmlToImageOptions
     public FetchRequestInit? FetchRequestInit { get; set; }
 
     /// <summary>
-    /// Maximum captures taken until two consecutive results are identical; the last result is
-    /// returned. Defaults to 3. While it is not set, every engine but WebKit (Safari, every iOS browser, MAUI
-    /// on iOS and Mac Catalyst) also stops, usually after the first capture, when a quick check of the element
-    /// finds that nothing changed while the capture ran. The README lists what the check compares. Setting a
-    /// value, also 3, turns the check off.
+    /// How many times the picture is drawn from the one copy of the element, 1 to 10; the last drawing is
+    /// returned. By default html-to-image draws once, and more often only in browser versions known to
+    /// draw an incomplete first picture. Raise it when large images come back blank. It does not wait for
+    /// content that is still loading, because the element is copied only once.
     /// </summary>
-    /// <remarks>
-    /// WebKit rasterises the capture's intermediate SVG before large embedded images have decoded,
-    /// so on iOS/Safari the first capture of an image-heavy subtree comes back with those images
-    /// blank - and a plain retry is not enough, because the decoded output stays wrong until the
-    /// engine settles. Measured on a real iPhone: repeated captures converge on the complete image
-    /// by the second or third attempt, while single captures stay blank indefinitely; pre-decoding
-    /// the embedded images does not help because WebKit's SVG-image loader does not share the
-    /// page's decode cache. Handled by the interop layer, never forwarded to html-to-image.
-    /// Upstreamed as https://github.com/bubkoo/html-to-image/pull/591.
-    /// </remarks>
-    [JsonPropertyName("stabilizeAttempts")]
-    public int? StabilizeAttempts { get; set; }
+    [JsonPropertyName("stabilizationAttempts")]
+    public int? StabilizationAttempts { get; set; }
 
     /// <summary>
-    /// Upper bound in milliseconds for a single capture attempt before it fails with a descriptive
-    /// error. Defaults to 30000.
+    /// Upper bound in milliseconds before a capture fails with an error. It applies to copying the
+    /// element and to drawing the picture separately, so a capture can take up to twice as long.
+    /// Defaults to 30000; 0 removes the bound.
     /// </summary>
-    /// <remarks>
-    /// html-to-image's internal image loading can hang forever: Safari rejects
-    /// <c>HTMLImageElement.decode()</c> under memory pressure and upstream's <c>createImage</c> has
-    /// no rejection path, leaving the capture promise permanently unsettled. The bound turns that
-    /// hang into an error the caller can see. Handled by the interop layer, never forwarded to
-    /// html-to-image. The upstream hang itself is fixed by
-    /// https://github.com/bubkoo/html-to-image/pull/589.
-    /// </remarks>
-    [JsonPropertyName("captureTimeoutMs")]
+    [JsonPropertyName("timeout")]
     public int? CaptureTimeoutMs { get; set; }
+
+    /// <summary>
+    /// How long, in milliseconds, copying the element may block the page before it lets the browser handle
+    /// other work. Defaults to 16. With 0 the element is copied in one go, so nothing on the page can
+    /// change halfway through, but a large element freezes the page for that long.
+    /// </summary>
+    [JsonPropertyName("cloneTimeSliceMs")]
+    public int? CloneTimeSliceMs { get; set; }
 
     /// <summary>
     /// Largest result, in bytes, a capture may transfer back to .NET. Defaults to 32 MB. A larger

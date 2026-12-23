@@ -22,8 +22,24 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;html-to-image;screenshot;png;jpeg;svg;dom-to-image;canvas;share</PackageTags>
     <!-- First three parts track the bundled html-to-image release; the fourth is this wrapper's own revision. -->
-    <Version>1.11.13.7</Version>
-    <PackageReleaseNotes>Fixes 1.11.13.6, which could return a wrong picture outside WebKit: it missed most of what changes in the element during the capture, such as an entry animation, a late stylesheet or an image in an iframe, and it threw for a form with a field named children. A capture now ends after one render only when a check of the element before and after it finds nothing changed: sizes, text, attributes, style sheets, loaded media and fonts, animations. Otherwise it repeats as 1.11.13.5 did. Setting StabilizeAttempts, also to 3, turns the check off.</PackageReleaseNotes>
+    <Version>2.3.3</Version>
+    <PackageReleaseNotes>Bundles html-to-image 2.3.3, the rewritten library, unmodified.
+
+Breaking:
+- StabilizeAttempts is gone. The element is copied once and the picture drawn from that copy, so wait for images, style sheets and animations before capturing. The new StabilizationAttempts redraws the same copy.
+- Subscribing to ImageLoadFailed no longer makes a capture with a broken image succeed. Set ShouldLeaveBrokenImagesBlank for that.
+- ImageLoadFailed reports the image's URL, also when ImagePlaceholder replaces the image.
+- URLs that differ only in their query string are different images. Set IncludeQueryParams to false to treat them as one.
+- The download grows from about 7 to 105 KB gzipped.
+
+New:
+- StylePropertiesBySelector copies only the named styles of matching elements, which makes captures of large SVG figures about twice as fast.
+- ShouldLeaveBrokenImagesBlank, WaitForFonts, JpegDpi and CloneTimeSliceMs.
+
+Fixed:
+- Large images no longer come back blank in Safari and on iOS.
+- An image that cannot be loaded fails the capture with an error that names it, instead of "[object Event]".
+- Text with control characters no longer fails the capture.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

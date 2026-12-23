@@ -11,8 +11,8 @@
     }
 </div>
 
-@* The bytes behind this image are text, so it fetches fine and then fails to decode - the failure
-   ImageLoadFailed reports, carrying a data URL of those bytes that is larger than one message. *@
+@* The bytes behind this image are text, so it fetches fine and then fails to decode. They are larger
+   than one message, so reporting them instead of the URL would disconnect the circuit. *@
 <div @ref="_undecodablePoster" style="width: 80px; height: 60px; padding: 8px; background: #101418;">
     <img src="img/not-an-image.png" width="32" height="32" alt="" />
 </div>
@@ -35,7 +35,7 @@
     private static readonly HtmlToImageOptions _options = new()
     {
         PixelRatio = 2,
-        StabilizeAttempts = 1,
+        ShouldLeaveBrokenImagesBlank = true,
     };
 
     private ElementReference _grid;
@@ -118,7 +118,7 @@
                 ["hasCaptured"] = true,
                 ["length"] = pngBytes.Length,
                 ["failedImageCount"] = _failedImages.Count,
-                ["longestFailedImageLength"] = _failedImages.Select(x => x.Length).DefaultIfEmpty(0).Max(),
+                ["failedImage"] = _failedImages.LastOrDefault(),
                 ["error"] = null,
             });
         }

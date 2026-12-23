@@ -5,9 +5,13 @@ const path = require('path');
 
 const PORT = 9099;
 const rootDir = __dirname;
-// The page imports the package's interop module, served from its source so the harness always
-// measures the code that ships.
-const aliases = { '/html-to-image-interop.js': path.join(rootDir, '..', '..', 'src', 'Blazor.HtmlToImage', 'wwwroot', 'html-to-image-interop.js') };
+// The page loads the package's interop module and library, served from their source so the harness
+// always measures the code that ships.
+const wwwroot = path.join(rootDir, '..', '..', 'src', 'Blazor.HtmlToImage', 'wwwroot');
+const aliases = {
+  '/html-to-image-interop.js': path.join(wwwroot, 'html-to-image-interop.js'),
+  '/html-to-image.js': path.join(wwwroot, 'html-to-image.js'),
+};
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 const server = http.createServer((req, res) => {
