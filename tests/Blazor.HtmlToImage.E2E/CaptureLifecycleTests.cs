@@ -144,12 +144,16 @@ public sealed class CaptureLifecycleTests
     /// missing from it, so only a second one shows the element as the user sees it.
     /// </summary>
     [Theory]
-    [InlineData("<b>Text</b>", "poster.firstChild.textContent = 'Later'")]
+    [InlineData("<b style='display: inline-block; width: 90px'>Text</b>", "poster.firstChild.textContent = 'Later'")]
     [InlineData("<b>Changed with the next frame</b>", "requestAnimationFrame(() => poster.firstChild.textContent = 'Later')")]
     [InlineData("<b>Added content</b>", "poster.append(document.createElement('hr'))")]
     [InlineData("<b style='opacity: 0'>Faded in by a script</b>", "poster.firstChild.style.opacity = 1")]
-    [InlineData("<style></style><b>Late stylesheet</b>", "poster.firstChild.textContent = 'b { color: red; }'")]
-    [InlineData("<b>Panel around it still opening</b>", "poster.parentElement.style.width = '150px'")]
+    [InlineData("<b>Late stylesheet</b>", "document.head.append(Object.assign(document.createElement('style'), { textContent: 'b { text-decoration: underline; }' }))")]
+    [InlineData("<b>Late web font</b>", "document.fonts.add(await new FontFace('LateFont', \"local('Arial'), local('Liberation Sans'), local('DejaVu Sans')\").load())")]
+    [InlineData("<b>Theme class on an ancestor</b>", "document.body.classList.add('dark')")]
+    [InlineData("<b>Pushed aside by a neighbour</b>", "poster.insertAdjacentHTML('beforebegin', '<i style=\"float: left; width: 50px; height: 9px\"></i>')")]
+    [InlineData("<b>Colour fading in on an ancestor</b>", "poster.parentElement.animate({ color: ['red', 'blue'] }, 10000).currentTime = 5000")]
+    [InlineData("<svg><circle r='9' stroke='red' stroke-dasharray='1 60'/></svg>", "poster.querySelector('circle').setAttribute('stroke-dasharray', '50 60')")]
     [InlineData("<style>@keyframes fade { from { opacity: 0; } } b::before { content: '*'; animation: fade 10s; }</style><b>Animation</b>", "poster.getAnimations({ subtree: true })[0].currentTime = 5000")]
     [InlineData($"<img src='{SmallImage}' width='20' height='20'>", $"poster.firstChild.src = '{OtherSmallImage}'; await poster.firstChild.decode()")]
     [InlineData("<canvas></canvas>", "poster.firstChild.getContext('2d').fillRect(0, 0, 9, 9)")]
@@ -169,11 +173,13 @@ public sealed class CaptureLifecycleTests
 
     /// <summary>
     /// What the picture does not show must not cost a second render: the pressed look of an excluded Share
-    /// button, the page scrolling under the element, or content that only looks as if it could still change.
+    /// button, the element moving on the page, or content that only looks as if it could still change. Nor may a
+    /// page that stops drawing frames keep the capture waiting.
     /// </summary>
     [Theory]
     [InlineData("<b>Poster</b><button class='excluded'>Share</button>", "poster.lastChild.textContent = 'Sharing...'")]
-    [InlineData("<b>Poster</b>", "poster.parentElement.style.marginTop = '40px'")]
+    [InlineData("<b>Poster</b>", "poster.parentElement.before('Text above the poster')")]
+    [InlineData("<b>Poster</b>", "if (navigator.vendor !== 'Apple Computer, Inc.') { window.requestAnimationFrame = () => 0; }")]
     [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", "")]
     [InlineData($"<video poster='{SmallImage}'></video>", "")]
     public async Task Capture_PictureDoesNotChangeDuringTheFirstRender_RendersAgainOnlyInWebKit(string markup, string change)

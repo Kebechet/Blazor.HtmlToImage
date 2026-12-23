@@ -41,6 +41,12 @@ public sealed class DemoFixture : BrowserAppFixture
             null,
             new PageWaitForFunctionOptions { Timeout = 60_000 });
 
+        // BlazingStory sets this class on <html> last. A capture that runs before it sees the page change.
+        await Page.WaitForFunctionAsync(
+            "() => document.documentElement.classList.contains('_blazing_story_ready_for_visible')",
+            null,
+            new PageWaitForFunctionOptions { Timeout = 60_000 });
+
         return Page.Locator("body");
     }
 

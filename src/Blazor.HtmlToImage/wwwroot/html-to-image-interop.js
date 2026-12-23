@@ -71,13 +71,16 @@ function withCaptureTimeout(promise, timeoutMs, label) {
 }
 
 /**
- * Reads everything a render copies that can change on its own, cheaply enough to do it around every render:
- * sizes and positions within the element, text, field values, script-set styles, loaded media and fonts, and
- * how far animations have got. Excluded nodes are left out, because the picture does not show them.
+ * Reads what makes the element look the way it does, cheaply enough to do it around every render: sizes and
+ * positions within the element, text, attributes, field values, loaded media and fonts, style sheets, and how
+ * far animations have got. Excluded nodes are left out, because the picture does not show them.
+ * Only a few computed styles are read, to stay cheap: what a script edits inside an existing style rule shows
+ * only when it also changes one of the values above.
  */
 function readState(root, isIncluded) {
 	const values = [];
 	const elements = new Set();
+	const scopes = new Set([document]);
 	const origin = root.getBoundingClientRect();
 	const readTree = (treeRoot) => {
 		// A TreeWalker, never element.children: a form field named "children" replaces that property of its form.
@@ -91,20 +94,15 @@ function readState(root, isIncluded) {
 				readElement(node);
 			}
 		}
-		// Chrome 84 and Firefox 75 added getAnimations. Without it most animations still show in the styles below.
-		for (const animation of treeRoot.getRootNode().getAnimations?.() ?? []) {
-			if (elements.has(animation.effect?.target)) {
-				values.push(String(animation.currentTime));
-			}
-		}
+		scopes.add(treeRoot.getRootNode());
 	};
 	const readElement = (element) => {
 		const box = element.getBoundingClientRect();
 		const style = getComputedStyle(element);
 		values.push(
 			roundToTenth(box.left - origin.left), roundToTenth(box.top - origin.top), roundToTenth(box.width), roundToTenth(box.height),
-			style.opacity, style.transform, style.color, style.backgroundColor, element.getAttribute('class'), element.getAttribute('style'),
-			element.value, element.currentSrc, element.complete, element.naturalWidth, element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
+			style.opacity, style.transform, style.color, style.backgroundColor, readAttributes(element), element.value, element.currentSrc,
+			element.complete, element.naturalWidth, element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA, element.currentTime);
 		if (element.localName === 'canvas') {
 			// Reading what a script has drawn is not cheap, so a canvas counts as changed every time: NaN never equals itself.
 			values.push(NaN);
@@ -119,8 +117,31 @@ function readState(root, isIncluded) {
 	};
 
 	readTree(root);
+	// A theme or a "ready" class usually sits on an ancestor.
+	for (let ancestor = getParent(root); ancestor; ancestor = getParent(ancestor)) {
+		values.push(readAttributes(ancestor));
+		scopes.add(ancestor.getRootNode());
+	}
+	for (const scope of scopes) {
+		// Chrome 84 and Firefox 75 added getAnimations. Without it most animations still show in the styles above.
+		for (const animation of scope.getAnimations?.() ?? []) {
+			if (elements.has(animation.effect?.target)) {
+				values.push(String(animation.currentTime));
+			}
+		}
+		// The sheets themselves, not their rules: html-to-image copies imported rules into them when it embeds fonts.
+		values.push(...scope.styleSheets ?? [], ...scope.adoptedStyleSheets ?? []);
+	}
 	values.push([...document.fonts].filter(font => font.status === 'loaded').length);
 	return values;
+}
+
+function readAttributes(element) {
+	return Array.from(element.attributes, attribute => `${attribute.name}=${attribute.value}`).join('\n');
+}
+
+function getParent(element) {
+	return element.parentElement ?? element.getRootNode().host;
 }
 
 function roundToTenth(value) {
@@ -162,7 +183,7 @@ function isSameState(state, otherState) {
  * `toComparable` reduces a result to a cheaply comparable string; the final RESULT is returned,
  * not the comparable.
  * Every other engine draws a complete picture at once, so there - unless the caller set the attempts -
- * a capture also ends when nothing in the element changed while it ran: another one would look the same.
+ * a capture also ends when `readState` finds nothing changed while it ran: another one would look the same.
  * Upstreamed as https://github.com/bubkoo/html-to-image/pull/591 (opt-in `stabilizationAttempts`);
  * once a vendored release contains it, this loop can be dropped in favour of forwarding
  * `stabilizeAttempts` to that upstream option.
