@@ -52,8 +52,8 @@ public sealed class CaptureLifecycleTests
     }
 
     /// <summary>
-    /// Only WebKit rasterises before large embedded images have decoded, so only there is a second render
-    /// worth its cost: on a phone it doubles the wait for a share image.
+    /// Only WebKit rasterises before large embedded images have decoded, so for a loaded element only there is
+    /// a second render worth its cost: on a phone it doubles the wait for a share image.
     /// </summary>
     [Fact]
     public async Task Capture_DefaultStabilizeAttempts_RendersAgainOnlyInWebKit()
@@ -91,8 +91,11 @@ public sealed class CaptureLifecycleTests
     /// A render copies the element's sizes at that moment. An image without fixed dimensions has none until it
     /// loads, so a single render of a poster captured as soon as it is on the page would come back cut off.
     /// </summary>
-    [Fact]
-    public async Task Capture_ImageStillLoading_HasTheSizeOfTheLoadedElement()
+    [Theory]
+    [InlineData("<img src=\"img/late-image.svg\">", false)]
+    [InlineData("<img src=\"img/late-image.svg\">", true)]
+    [InlineData("<video poster=\"img/late-image.svg\"></video>", false)]
+    public async Task Capture_ImageStillLoading_HasTheSizeOfTheLoadedElement(string markup, bool isInShadowRoot)
     {
         // Arrange
         const string lateImageGlob = "**/img/late-image.svg";
@@ -111,16 +114,21 @@ public sealed class CaptureLifecycleTests
         {
             // Act
             var heights = await _fixture.Page.EvaluateAsync<int[]>(
-                $@"async () => {{
+                $@"async ([markup, isInShadowRoot]) => {{
                     const interop = await {ImportInterop};
                     const poster = document.createElement('div');
                     poster.style.width = '200px';
-                    poster.innerHTML = '<img src=""img/late-image.svg"">';
+                    const host = poster.appendChild(document.createElement('div'));
+                    (isInShadowRoot ? host.attachShadow({{ mode: 'open' }}) : host).innerHTML = markup;
                     document.body.append(poster);
                     const canvas = await interop.toCanvas(poster, {{ pixelRatio: 1 }});
-                    await poster.firstChild.decode();
+                    const deadline = performance.now() + 5000;
+                    while (poster.getBoundingClientRect().height < 400 && performance.now() < deadline) {{
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                    }}
                     return [canvas.height, Math.round(poster.getBoundingClientRect().height)];
-                }}");
+                }}",
+                new object[] { markup, isInShadowRoot });
 
             // Assert
             Assert.True(heights.Last() >= 400, $"Expected the image to have loaded, the element is {heights.Last()} px high.");

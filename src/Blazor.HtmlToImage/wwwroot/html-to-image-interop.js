@@ -48,14 +48,25 @@ function defaultStabilizeAttempts(node) {
 }
 
 function isStillLoading(node) {
-	const images = node.matches('img') ? [node] : [...node.querySelectorAll('img')];
-	if (images.some(image => !image.complete)) {
+	if (hasLoadingImage(node)) {
 		return true;
 	}
 
 	// A web font starts loading only once layout needs it, and an element added just now has had no layout.
 	node.getBoundingClientRect();
 	return document.fonts.status === 'loading';
+}
+
+/**
+ * Looks into open shadow roots too, because html-to-image captures them. A video poster always counts as
+ * loading: the browser does not tell whether it has arrived.
+ */
+function hasLoadingImage(element) {
+	if ((element.localName === 'img' && !element.complete) || (element.localName === 'video' && element.poster)) {
+		return true;
+	}
+
+	return [...element.children, ...(element.shadowRoot?.children ?? [])].some(hasLoadingImage);
 }
 
 /**
