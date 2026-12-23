@@ -182,12 +182,12 @@ public sealed class CaptureLifecycleTests
     /// would only cost renders.
     /// </summary>
     [Theory]
-    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", false, true)]
-    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", true, true)]
-    [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", false, true)]
-    [InlineData("<b style='animation: poster-fade 1s infinite'>Spinning</b>", false, false)]
-    [InlineData("<b style='animation: poster-fade 1ms'>Entered</b>", false, false)]
-    public async Task Capture_ContentThatCanStillChange_RendersAgain(string markup, bool isInShadowRoot, bool canStillChange)
+    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", false, false, true)]
+    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", true, false, true)]
+    [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", false, false, true)]
+    [InlineData("<b style='animation: poster-fade 1s infinite'>Spinning</b>", false, false, false)]
+    [InlineData("<b style='animation: poster-fade 1ms'>Entered</b>", false, true, false)]
+    public async Task Capture_ContentThatCanStillChange_RendersAgain(string markup, bool isInShadowRoot, bool isAnimationFinished, bool canStillChange)
     {
         // Arrange
         await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
@@ -198,17 +198,21 @@ public sealed class CaptureLifecycleTests
         {
             // Act
             await _fixture.Page.EvaluateAsync(
-                $@"async ([markup, isInShadowRoot]) => {{
+                $@"async ([markup, isInShadowRoot, isAnimationFinished]) => {{
                     const interop = await {ImportInterop};
                     const poster = document.createElement('div');
                     const host = poster.appendChild(document.createElement('div'));
                     (isInShadowRoot ? host.attachShadow({{ mode: 'open' }}) : host).innerHTML =
                         '<style>@keyframes poster-fade {{ from {{ opacity: 0; }} }}</style>' + markup;
                     document.body.append(poster);
-                    await new Promise(resolve => setTimeout(resolve, 100));
+                    if (isAnimationFinished) {{
+                        // Not a fixed delay: on a busy machine no frame may be drawn during it, and the animation
+                        // is then still at its start.
+                        await Promise.all(poster.getAnimations({{ subtree: true }}).map(animation => animation.finished));
+                    }}
                     await interop.toCanvas(poster, {{ pixelRatio: 1, skipFonts: true }});
                 }}",
-                new object[] { markup, isInShadowRoot });
+                new object[] { markup, isInShadowRoot, isAnimationFinished });
 
             // Assert
             var renderCount = await RenderCountAsync();
