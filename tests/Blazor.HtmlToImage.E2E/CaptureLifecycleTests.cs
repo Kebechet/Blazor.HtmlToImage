@@ -14,6 +14,12 @@ public sealed class CaptureLifecycleTests
     private const string ImportInterop =
         "import(new URL('_content/Kebechet.Blazor.HtmlToImage/html-to-image-interop.js', document.baseURI).href)";
 
+    private const string SmallImage =
+        "data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2220%22%20height=%2220%22/%3E";
+
+    private const string OtherSmallImage =
+        "data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2220%22%20height=%2220%22%3E%3Crect%20width=%2220%22%20height=%2220%22/%3E%3C/svg%3E";
+
     private readonly DemoFixture _fixture;
 
     public CaptureLifecycleTests(DemoFixture fixture)
@@ -52,8 +58,8 @@ public sealed class CaptureLifecycleTests
     }
 
     /// <summary>
-    /// Only WebKit rasterises before large embedded images have decoded, so for a loaded element only there is
-    /// a second render worth its cost: on a phone it doubles the wait for a share image.
+    /// Only WebKit rasterises before large embedded images have decoded, so for an element that does not change
+    /// only there is a second render worth its cost: on a phone it doubles the wait for a share image.
     /// </summary>
     [Fact]
     public async Task Capture_DefaultStabilizeAttempts_RendersAgainOnlyInWebKit()
@@ -99,7 +105,7 @@ public sealed class CaptureLifecycleTests
     {
         // Arrange
         const string lateImageGlob = "**/img/late-image.svg";
-        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await OpenLoadedPageAsync();
         await _fixture.Page.RouteAsync(lateImageGlob, ServeLateImageAsync);
 
         try
@@ -134,101 +140,105 @@ public sealed class CaptureLifecycleTests
     }
 
     /// <summary>
-    /// Text is measured in its fallback font until the web font arrives. The font starts loading only once the
-    /// element is laid out, which has not happened yet when it is captured right after it was added.
+    /// A render copies the element as it was at one moment. Whatever changes while the first render runs is
+    /// missing from it, so only a second one shows the element as the user sees it.
     /// </summary>
-    [Fact]
-    public async Task Capture_FontStillLoading_RendersAgainOnEveryEngine()
+    [Theory]
+    [InlineData("<b>Text</b>", "poster.firstChild.textContent = 'Later'")]
+    [InlineData("<b>Changed with the next frame</b>", "requestAnimationFrame(() => poster.firstChild.textContent = 'Later')")]
+    [InlineData("<b>Added content</b>", "poster.append(document.createElement('hr'))")]
+    [InlineData("<b style='opacity: 0'>Faded in by a script</b>", "poster.firstChild.style.opacity = 1")]
+    [InlineData("<style></style><b>Late stylesheet</b>", "poster.firstChild.textContent = 'b { color: red; }'")]
+    [InlineData("<b>Panel around it still opening</b>", "poster.parentElement.style.width = '150px'")]
+    [InlineData("<style>@keyframes fade { from { opacity: 0; } } b::before { content: '*'; animation: fade 10s; }</style><b>Animation</b>", "poster.getAnimations({ subtree: true })[0].currentTime = 5000")]
+    [InlineData($"<img src='{SmallImage}' width='20' height='20'>", $"poster.firstChild.src = '{OtherSmallImage}'; await poster.firstChild.decode()")]
+    [InlineData("<canvas></canvas>", "poster.firstChild.getContext('2d').fillRect(0, 0, 9, 9)")]
+    [InlineData("<div></div>", "poster.firstChild.shadowRoot.firstChild.textContent = 'Later in the shadow root'")]
+    [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", "poster.firstChild.contentDocument.body.textContent = 'Later in the frame'")]
+    [InlineData("<form><input name='children'><b>Field named like a DOM property</b></form>", "poster.querySelector('b').textContent = 'Later'")]
+    public async Task Capture_ElementChangesDuringTheFirstRender_RendersAgain(string markup, string change)
     {
-        // Arrange
-        const string lateFontGlob = "**/fonts/late-font.woff2";
-        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
-        await _fixture.Page.RouteAsync(lateFontGlob, async route =>
-        {
-            await Task.Delay(300);
-            await route.FulfillAsync(new RouteFulfillOptions { Status = 404 });
-        });
-        await CountRendersAsync();
+        // Act
+        var renderCount = await CaptureWithChangeDuringTheFirstRenderAsync(markup, change);
 
-        try
-        {
-            // Act
-            await _fixture.Page.EvaluateAsync(
-                $@"async () => {{
-                    const interop = await {ImportInterop};
-                    const style = document.createElement('style');
-                    style.textContent = '@font-face {{ font-family: LateFont; src: url(fonts/late-font.woff2); }}';
-                    const poster = document.createElement('div');
-                    poster.style.fontFamily = 'LateFont, sans-serif';
-                    poster.textContent = 'Late font';
-                    document.head.append(style);
-                    document.body.append(poster);
-                    await interop.toCanvas(poster, {{ pixelRatio: 1, skipFonts: true }});
-                }}");
+        // Assert
+        Assert.InRange(renderCount, 2, 3);
+        _fixture.AssertNoJsErrors();
+    }
 
-            // Assert
-            Assert.InRange(await RenderCountAsync(), 2, 3);
-        }
-        finally
+
+    /// <summary>
+    /// What the picture does not show must not cost a second render: the pressed look of an excluded Share
+    /// button, the page scrolling under the element, or content that only looks as if it could still change.
+    /// </summary>
+    [Theory]
+    [InlineData("<b>Poster</b><button class='excluded'>Share</button>", "poster.lastChild.textContent = 'Sharing...'")]
+    [InlineData("<b>Poster</b>", "poster.parentElement.style.marginTop = '40px'")]
+    [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", "")]
+    [InlineData($"<video poster='{SmallImage}'></video>", "")]
+    public async Task Capture_PictureDoesNotChangeDuringTheFirstRender_RendersAgainOnlyInWebKit(string markup, string change)
+    {
+        // Act
+        var renderCount = await CaptureWithChangeDuringTheFirstRenderAsync(markup, change);
+
+        // Assert
+        if (_fixture.Browser.BrowserType.Name == "webkit")
         {
-            await StopCountingRendersAsync();
-            await _fixture.Page.UnrouteAsync(lateFontGlob);
+            Assert.InRange(renderCount, 2, 3);
         }
+        else
+        {
+            Assert.Equal(1, renderCount);
+        }
+        _fixture.AssertNoJsErrors();
     }
 
     /// <summary>
-    /// A first render taken while an entry animation runs shows it half way, and nothing tells whether the
-    /// document in an iframe has finished loading. An endless animation never settles, so waiting for it to
-    /// would only cost renders.
+    /// Captures a poster with default options and applies the change after the library has copied the element and
+    /// before the first render returns. Not timed on purpose: a busy machine would move a timed change to another
+    /// moment.
     /// </summary>
-    [Theory]
-    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", false, false, true)]
-    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", true, false, true)]
-    [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", false, false, true)]
-    [InlineData("<b style='animation: poster-fade 1s infinite'>Spinning</b>", false, false, false)]
-    [InlineData("<b style='animation: poster-fade 1ms'>Entered</b>", false, true, false)]
-    public async Task Capture_ContentThatCanStillChange_RendersAgain(string markup, bool isInShadowRoot, bool isAnimationFinished, bool canStillChange)
+    private async Task<int> CaptureWithChangeDuringTheFirstRenderAsync(string markup, string change)
     {
-        // Arrange
-        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
-        var isWebKit = await _fixture.Page.EvaluateAsync<bool>("() => navigator.vendor === 'Apple Computer, Inc.'");
-        await CountRendersAsync();
+        await OpenLoadedPageAsync();
+        return await _fixture.Page.EvaluateAsync<int>(
+            $@"async ([markup, change]) => {{
+                const interop = await {ImportInterop};
+                const panel = document.createElement('div');
+                panel.style.width = '300px';
+                const poster = panel.appendChild(document.createElement('div'));
+                poster.innerHTML = markup;
+                if (markup === '<div></div>') {{
+                    poster.firstChild.attachShadow({{ mode: 'open' }}).innerHTML = '<b>Shadow root</b>';
+                }}
+                const frame = poster.querySelector('iframe');
+                const frameLoaded = frame && new Promise(resolve => frame.addEventListener('load', resolve, {{ once: true }}));
+                document.body.append(panel);
+                await frameLoaded;
 
-        try
-        {
-            // Act
-            await _fixture.Page.EvaluateAsync(
-                $@"async ([markup, isInShadowRoot, isAnimationFinished]) => {{
-                    const interop = await {ImportInterop};
-                    const poster = document.createElement('div');
-                    const host = poster.appendChild(document.createElement('div'));
-                    (isInShadowRoot ? host.attachShadow({{ mode: 'open' }}) : host).innerHTML =
-                        '<style>@keyframes poster-fade {{ from {{ opacity: 0; }} }}</style>' + markup;
-                    document.body.append(poster);
-                    if (isAnimationFinished) {{
-                        // Not a fixed delay: on a busy machine no frame may be drawn during it, and the animation
-                        // is then still at its start.
-                        await Promise.all(poster.getAnimations({{ subtree: true }}).map(animation => animation.finished));
+
+                const AsyncFunction = (async () => {{}}).constructor;
+                const applyChange = new AsyncFunction('poster', change);
+                const library = globalThis.htmlToImage;
+                const originalToCanvas = library.toCanvas;
+                let renderCount = 0;
+                library.toCanvas = async (...args) => {{
+                    renderCount++;
+                    const canvas = await originalToCanvas(...args);
+                    if (renderCount === 1) {{
+                        await applyChange(poster);
                     }}
-                    await interop.toCanvas(poster, {{ pixelRatio: 1, skipFonts: true }});
-                }}",
-                new object[] { markup, isInShadowRoot, isAnimationFinished });
-
-            // Assert
-            var renderCount = await RenderCountAsync();
-            if (canStillChange || isWebKit)
-            {
-                Assert.InRange(renderCount, 2, 3);
-            }
-            else
-            {
-                Assert.Equal(1, renderCount);
-            }
-        }
-        finally
-        {
-            await StopCountingRendersAsync();
-        }
+                    return canvas;
+                }};
+                try {{
+                    await interop.toCanvas(poster, {{ pixelRatio: 1, skipFonts: true, excludeCssClasses: ['excluded'] }});
+                    return renderCount;
+                }} finally {{
+                    library.toCanvas = originalToCanvas;
+                    panel.remove();
+                }}
+            }}",
+            new object[] { markup, change });
     }
 
     /// <summary>
@@ -238,11 +248,12 @@ public sealed class CaptureLifecycleTests
     [Theory]
     [InlineData("<input name='children' value='2'>")]
     [InlineData("<select name='children'><option>2</option></select>")]
+    [InlineData("<input name='getBoundingClientRect'>")]
     public async Task Capture_FormFieldNamedLikeADomProperty_IsCapturedWithItsLateImage(string field)
     {
         // Arrange
         const string lateImageGlob = "**/img/late-image.svg";
-        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await OpenLoadedPageAsync();
         await _fixture.Page.RouteAsync(lateImageGlob, ServeLateImageAsync);
 
         try
@@ -299,6 +310,17 @@ public sealed class CaptureLifecycleTests
         {
             await StopCountingRendersAsync();
         }
+    }
+
+    /// <summary>
+    /// For a test that captures its own element. Waits for the story, because the page still changes while it
+    /// starts: styles arrive during the capture, and leaving it early cancels downloads, which the next test
+    /// would report as errors.
+    /// </summary>
+    private async Task OpenLoadedPageAsync()
+    {
+        var canvas = await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await canvas.GetByTestId("pixel-ratio-poster").WaitForAsync();
     }
 
     private static async Task ServeLateImageAsync(IRoute route)

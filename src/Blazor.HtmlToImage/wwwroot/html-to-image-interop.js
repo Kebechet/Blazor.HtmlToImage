@@ -34,46 +34,9 @@ async function getLibrary() {
 
 // Safari and every WKWebView - all iOS browsers, MAUI on iOS and Mac Catalyst - report this vendor.
 const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
+const DEFAULT_STABILIZE_ATTEMPTS = 3;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
-
-/**
- * Attempts when the caller sets none. A second render is only worth its cost where the first one can be
- * wrong: in WebKit, which rasterises before large embedded images have decoded, and in any engine while
- * the element can still change. A render copies the sizes and styles of its moment, when a late image
- * without fixed dimensions is still collapsed, text is still measured in its fallback font and an entry
- * animation is half way; by the time it ends, they have usually settled.
- */
-function defaultStabilizeAttempts(node) {
-	return IS_WEBKIT || isFontLoading(node) || canStillChange(node) ? 3 : 1;
-}
-
-function isFontLoading(node) {
-	// A web font starts loading only once layout needs it, and an element added just now has had no layout.
-	node.getBoundingClientRect();
-	return document.fonts.status === 'loading';
-}
-
-/**
- * Whether the element, or an open shadow root in it - html-to-image captures those too - holds an image that
- * is still loading or an animation that is still on its way to its end. A video poster and an iframe always
- * count: the browser does not tell whether they have finished loading.
- */
-function canStillChange(root) {
-	if (root.getAnimations({ subtree: true }).some(isOnItsWayToAnEnd)) {
-		return true;
-	}
-
-	// Never element.children: a form field named "children" replaces that property of its form.
-	return [root, ...root.querySelectorAll('*')].some(element =>
-		(element.localName === 'img' && !element.complete) ||
-		(element.localName === 'video' && element.poster) ||
-		element.localName === 'iframe' ||
-		(element.shadowRoot && canStillChange(element.shadowRoot)));
-}
-
-function isOnItsWayToAnEnd(animation) {
-	return animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime);
-}
+const MAX_FRAME_WAIT_MS = 500;
 
 /**
  * Wrapper-level settings that must never reach html-to-image as options.
@@ -108,22 +71,120 @@ function withCaptureTimeout(promise, timeoutMs, label) {
 }
 
 /**
+ * Reads everything a render copies that can change on its own, cheaply enough to do it around every render:
+ * sizes and positions within the element, text, field values, script-set styles, loaded media and fonts, and
+ * how far animations have got. Excluded nodes are left out, because the picture does not show them.
+ */
+function readState(root, isIncluded) {
+	const values = [];
+	const elements = new Set();
+	const origin = root.getBoundingClientRect();
+	const readTree = (treeRoot) => {
+		// A TreeWalker, never element.children: a form field named "children" replaces that property of its form.
+		const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+			node => !isIncluded || isIncluded(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT);
+		for (let node = treeRoot; node; node = walker.nextNode()) {
+			if (node.nodeType === Node.TEXT_NODE) {
+				values.push(node.data);
+			} else if (node.nodeType === Node.ELEMENT_NODE) {
+				elements.add(node);
+				readElement(node);
+			}
+		}
+		// Chrome 84 and Firefox 75 added getAnimations. Without it most animations still show in the styles below.
+		for (const animation of treeRoot.getRootNode().getAnimations?.() ?? []) {
+			if (elements.has(animation.effect?.target)) {
+				values.push(String(animation.currentTime));
+			}
+		}
+	};
+	const readElement = (element) => {
+		const box = element.getBoundingClientRect();
+		const style = getComputedStyle(element);
+		values.push(
+			roundToTenth(box.left - origin.left), roundToTenth(box.top - origin.top), roundToTenth(box.width), roundToTenth(box.height),
+			style.opacity, style.transform, style.color, style.backgroundColor, element.getAttribute('class'), element.getAttribute('style'),
+			element.value, element.currentSrc, element.complete, element.naturalWidth, element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
+		if (element.localName === 'canvas') {
+			// Reading what a script has drawn is not cheap, so a canvas counts as changed every time: NaN never equals itself.
+			values.push(NaN);
+		}
+		// html-to-image captures open shadow roots and same-origin frames too.
+		if (element.shadowRoot) {
+			readTree(element.shadowRoot);
+		}
+		if (element.localName === 'iframe' && element.contentDocument?.body) {
+			readTree(element.contentDocument.body);
+		}
+	};
+
+	readTree(root);
+	values.push([...document.fonts].filter(font => font.status === 'loaded').length);
+	return values;
+}
+
+function roundToTenth(value) {
+	return Math.round(value * 10) / 10;
+}
+
+/**
+ * The state only saves renders, so an element it cannot read - a form field can replace any property of its
+ * form - must not fail the capture. Without a state the element counts as changed.
+ */
+function tryReadState(node, isIncluded) {
+	try {
+		return readState(node, isIncluded);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * What changed while a render kept the page busy can be read only afterwards: animations move when a frame is
+ * drawn, and an image or video counts as loaded once its queued event has run. The bound keeps a page
+ * that stopped drawing frames, such as one just sent to a background tab, from waiting forever.
+ */
+function waitForFrame() {
+	return new Promise(resolve => {
+		requestAnimationFrame(() => setTimeout(resolve));
+		setTimeout(resolve, MAX_FRAME_WAIT_MS);
+	});
+}
+
+function isSameState(state, otherState) {
+	return state !== null && otherState !== null && state.length === otherState.length &&
+		state.every((value, index) => value === otherState[index]);
+}
+
+/**
  * Captures until two consecutive results are identical (WebKit rasterises before large embedded
  * images have decoded, so the first capture of an image-heavy subtree comes back with them blank).
  * `toComparable` reduces a result to a cheaply comparable string; the final RESULT is returned,
  * not the comparable.
+ * Every other engine draws a complete picture at once, so there - unless the caller set the attempts -
+ * a capture also ends when nothing in the element changed while it ran: another one would look the same.
  * Upstreamed as https://github.com/bubkoo/html-to-image/pull/591 (opt-in `stabilizationAttempts`);
  * once a vendored release contains it, this loop can be dropped in favour of forwarding
  * `stabilizeAttempts` to that upstream option.
  */
-async function captureStable(node, runCapture, toComparable, settings, label) {
-	const stabilizeAttempts = settings.stabilizeAttempts ?? defaultStabilizeAttempts(node);
+async function captureStable(node, isIncluded, runCapture, toComparable, settings, label) {
+	const stabilizeAttempts = settings.stabilizeAttempts ?? DEFAULT_STABILIZE_ATTEMPTS;
+	const canStopWhenUnchanged = settings.stabilizeAttempts === null && !IS_WEBKIT;
+	let state = canStopWhenUnchanged ? tryReadState(node, isIncluded) : null;
 	let previousComparable = null;
 	let result = null;
 	for (let attempt = 1; attempt <= stabilizeAttempts; attempt++) {
 		result = await withCaptureTimeout(runCapture(), settings.captureTimeoutMs, label);
 		if (stabilizeAttempts === 1) {
 			return result;
+		}
+		if (canStopWhenUnchanged) {
+			await waitForFrame();
+			const newState = tryReadState(node, isIncluded);
+			if (isSameState(state, newState)) {
+				return result;
+			}
+			state = newState;
 		}
 		let comparable;
 		try {
@@ -273,9 +334,9 @@ async function captureDataUrl(target, format, options, errorListener) {
 
 	switch (format) {
 		case 'png':
-			return await captureStable(node, () => library.toPng(node, resolvedOptions), dataUrl => dataUrl, settings, 'toPng');
+			return await captureStable(node, resolvedOptions.filter, () => library.toPng(node, resolvedOptions), dataUrl => dataUrl, settings, 'toPng');
 		case 'jpeg':
-			return await captureStable(node, () => library.toJpeg(node, resolvedOptions), dataUrl => dataUrl, settings, 'toJpeg');
+			return await captureStable(node, resolvedOptions.filter, () => library.toJpeg(node, resolvedOptions), dataUrl => dataUrl, settings, 'toJpeg');
 		case 'svg':
 			// toSvg serialises without rasterising, so there is nothing to stabilise - only bound it.
 			return await withCaptureTimeout(library.toSvg(node, resolvedOptions), settings.captureTimeoutMs, 'toSvg');
@@ -324,7 +385,7 @@ export async function toStream(target, format, options, errorListener) {
 		// Deliberately NOT library.toPixelData: it reads getImageData at the element's CSS size from a
 		// canvas pixel-ratio times larger, so on any high-density screen it returns only the top-left
 		// corner - and no dimensions to interpret the bytes with.
-		const canvas = await captureStable(node, () => library.toCanvas(node, resolvedOptions), c => pixelDigest(readPixels(c)), settings, 'toPixelData');
+		const canvas = await captureStable(node, resolvedOptions.filter, () => library.toCanvas(node, resolvedOptions), c => pixelDigest(readPixels(c)), settings, 'toPixelData');
 		const pixels = readPixels(canvas);
 		const result = new Uint8Array(PIXEL_DATA_HEADER_BYTES + pixels.length);
 		const header = new DataView(result.buffer);
@@ -340,7 +401,7 @@ export async function toStream(target, format, options, errorListener) {
 	// Doing the canvas-to-blob step here is what makes ToJpegBytesAsync and Quality actually work.
 	// Even once https://github.com/bubkoo/html-to-image/pull/590 ships, keep this step: upstream's
 	// canvasToBlob calls canvas.toBlob, which encodeCanvas() below avoids.
-	const canvas = await captureStable(node, () => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
+	const canvas = await captureStable(node, resolvedOptions.filter, () => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
 	const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
 	const quality = typeof resolvedOptions.quality === 'number' ? resolvedOptions.quality : 1;
 
@@ -387,5 +448,5 @@ export async function toCanvas(target, options, errorListener) {
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
 	const settings = captureSettings(options);
-	return await captureStable(node, () => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
+	return await captureStable(node, resolvedOptions.filter, () => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
 }

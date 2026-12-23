@@ -120,7 +120,7 @@ Two Safari/WebKit failure modes are mitigated in the interop layer:
   blank too. Measured on a real iPhone: repeated captures converge on the complete image by the
   second or third attempt, while pre-decoding the embedded images does not help (WebKit's SVG-image
   loader does not share the page's decode cache). Captures therefore repeat until two consecutive
-  results are identical, capped by `StabilizeAttempts` (default 3 in WebKit, set 1 to opt out).
+  results are identical, capped by `StabilizeAttempts` (default 3, set 1 to opt out).
 - **Captures that never return.** Safari rejects `HTMLImageElement.decode()` under memory pressure
   even for successfully loaded images, and upstream's `createImage` has no rejection path - the
   capture promise then never settles. Every capture **attempt** is bounded by `CaptureTimeoutMs`
@@ -128,20 +128,15 @@ Two Safari/WebKit failure modes are mitigated in the interop layer:
   hanging forever. The bound is per attempt, not per capture - a capture whose attempts each finish
   just inside it can take up to `StabilizeAttempts` x `CaptureTimeoutMs` (90 s with 3 attempts).
 
-A stabilised capture costs at least one extra attempt (~2x a single capture), so the other engines take
-one capture by default. They stabilise too, with 3 attempts, only while the element can still change,
-because a capture copies the sizes and styles of its moment:
+A stabilised capture costs at least one extra attempt (~2x a single capture). The other engines draw a
+complete picture at once, so there a capture also ends as soon as nothing in the element changed while it
+ran, usually after the first attempt. An image that loads, an entry animation, a late stylesheet or new
+text during the capture still leads to another attempt, and so does a `<canvas>` in the element, because
+what a script draws on it cannot be checked cheaply. Excluded elements do not count.
 
-- An image in the element is still loading. Without fixed dimensions it is collapsed until then.
-- A web font of the page is still loading. Text is measured in its fallback font until then.
-- An animation or transition in the element is running to its end. An endless one does not count.
-- The element holds a video poster or an iframe. The browser does not tell when those have loaded.
-
-A `StabilizeAttempts` you set applies to every engine.
-
-Stabilising is not waiting: 2 identical captures end it, even if a slow font arrives later, and
-`ToSvgAsync` never stabilises. When you capture an element right after rendering it, wait for its images,
-its animations and `document.fonts.ready` first.
+Stabilising is not waiting: what arrives after the last attempt is missing, and `ToSvgAsync` never
+stabilises. When you capture an element right after rendering it, wait for its images, its animations and
+`document.fonts.ready` first.
 
 Where captures are stabilised, subtrees with genuinely dynamic content (a running clock, an animation)
 never produce two identical captures; they take `StabilizeAttempts` captures and return the last one. Set

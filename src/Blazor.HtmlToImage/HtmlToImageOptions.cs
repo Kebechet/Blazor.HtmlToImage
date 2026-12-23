@@ -120,10 +120,9 @@ public sealed class HtmlToImageOptions
 
     /// <summary>
     /// Maximum captures taken until two consecutive results are identical; the last result is
-    /// returned. Defaults to 3 in WebKit (Safari, every iOS browser, MAUI on iOS and Mac Catalyst). In
-    /// every other engine it defaults to 1, a single capture, or to 3 while an image in the element or a
-    /// web font of the page is still loading or an animation in the element is still running to its end,
-    /// and for an element with a video poster or an iframe. A value set here applies to every engine.
+    /// returned. Defaults to 3. While it is not set, every engine but WebKit (Safari, every iOS browser, MAUI
+    /// on iOS and Mac Catalyst) also stops after a capture during which nothing in the element changed,
+    /// usually the first one. Setting it, also to 3, turns that shortcut off.
     /// </summary>
     /// <remarks>
     /// WebKit rasterises the capture's intermediate SVG before large embedded images have decoded,

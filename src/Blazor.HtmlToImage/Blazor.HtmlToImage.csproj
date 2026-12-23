@@ -23,7 +23,7 @@
     <PackageTags>blazor;html-to-image;screenshot;png;jpeg;svg;dom-to-image;canvas;share</PackageTags>
     <!-- First three parts track the bundled html-to-image release; the fourth is this wrapper's own revision. -->
     <Version>1.11.13.7</Version>
-    <PackageReleaseNotes>Fixes 1.11.13.6, which outside WebKit captures an element once instead of at least twice: a capture threw when a form in the element had a field named children, an image still loading in an iframe came out blank, and an element captured during its entry animation came out half faded. StabilizeAttempts now also defaults to 3 while an animation in the element is running to its end and for an element with an iframe.</PackageReleaseNotes>
+    <PackageReleaseNotes>Fixes 1.11.13.6, which could return a wrong picture outside WebKit: it missed most of what changes in the element during the capture, such as an entry animation, a late stylesheet or an image in an iframe, and it threw for a form with a field named children. A capture now ends after one render only when nothing in the element changed while it ran. Otherwise it repeats exactly as 1.11.13.5 did. Setting StabilizeAttempts, also to 3, turns the shortcut off.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
