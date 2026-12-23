@@ -120,7 +120,8 @@ public sealed class HtmlToImageOptions
 
     /// <summary>
     /// Maximum captures taken until two consecutive results are identical; the last result is
-    /// returned. Defaults to 3. Set 1 to take a single capture with no stabilisation.
+    /// returned. Defaults to 3 in WebKit (Safari, every iOS browser, MAUI on iOS) and to 1, a single capture,
+    /// in every other engine. A value set here applies to every engine.
     /// </summary>
     /// <remarks>
     /// WebKit rasterises the capture's intermediate SVG before large embedded images have decoded,

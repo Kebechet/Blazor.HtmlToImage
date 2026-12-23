@@ -32,7 +32,10 @@ async function getLibrary() {
 	return library;
 }
 
-const DEFAULT_STABILIZE_ATTEMPTS = 3;
+// Safari and every WKWebView - all iOS browsers, MAUI on iOS - report this vendor. Only that engine
+// rasterises before large embedded images have decoded, so only there is a second render worth its cost.
+const WEBKIT_VENDOR = 'Apple Computer, Inc.';
+const DEFAULT_STABILIZE_ATTEMPTS = navigator.vendor === WEBKIT_VENDOR ? 3 : 1;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
 
 /**

@@ -48,6 +48,90 @@ public sealed class CaptureLifecycleTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(8), $"Expected the timeout to end the capture promptly, took {stopwatch.Elapsed}.");
     }
 
+    /// <summary>
+    /// Only WebKit rasterises before large embedded images have decoded, so only there is a second render
+    /// worth its cost: on a phone it doubles the wait for a share image.
+    /// </summary>
+    [Fact]
+    public async Task Capture_DefaultStabilizeAttempts_RendersAgainOnlyInWebKit()
+    {
+        // Arrange
+        var isWebKit = _fixture.Browser.BrowserType.Name == "webkit";
+        var canvas = await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await CountRendersAsync();
+
+        try
+        {
+            // Act
+            var state = await _fixture.CaptureAsync(canvas, "pixel-ratio");
+
+            // Assert
+            Assert.True(StoryState.Bool(state, "isPng"), $"Expected PNG magic bytes. State: {state}");
+            var renderCount = await _fixture.Page.EvaluateAsync<int>("() => globalThis.__renderCount");
+            if (isWebKit)
+            {
+                Assert.InRange(renderCount, 2, 3);
+            }
+            else
+            {
+                Assert.Equal(1, renderCount);
+            }
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await StopCountingRendersAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Capture_ExplicitStabilizeAttempts_RendersAgainOnEveryEngine()
+    {
+        // Arrange
+        var canvas = await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await canvas.GetByTestId("pixel-ratio-poster").WaitForAsync();
+        await CountRendersAsync();
+
+        try
+        {
+            // Act
+            await _fixture.Page.EvaluateAsync(
+                @"async () => {
+                    const interop = await import(new URL('_content/Kebechet.Blazor.HtmlToImage/html-to-image-interop.js', document.baseURI).href);
+                    await interop.toStream(document.querySelector('[data-testid=""pixel-ratio-poster""]'), 'png', { stabilizeAttempts: 3, pixelRatio: 1 });
+                }");
+
+            // Assert
+            var renderCount = await _fixture.Page.EvaluateAsync<int>("() => globalThis.__renderCount");
+            Assert.InRange(renderCount, 2, 3);
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await StopCountingRendersAsync();
+        }
+    }
+
+    private async Task CountRendersAsync()
+    {
+        await _fixture.Page.WaitForFunctionAsync("() => typeof globalThis.htmlToImage !== 'undefined'");
+        await _fixture.Page.EvaluateAsync(
+            @"() => {
+                const library = globalThis.htmlToImage;
+                globalThis.__originalToCanvas = library.toCanvas;
+                globalThis.__renderCount = 0;
+                library.toCanvas = (...args) => {
+                    globalThis.__renderCount++;
+                    return globalThis.__originalToCanvas(...args);
+                };
+            }");
+    }
+
+    private async Task StopCountingRendersAsync()
+    {
+        await _fixture.Page.EvaluateAsync("() => { globalThis.htmlToImage.toCanvas = globalThis.__originalToCanvas; }");
+    }
+
     [Fact]
     public async Task Capture_TwoElementsAtOnce_EachReturnsItsOwnElement()
     {
