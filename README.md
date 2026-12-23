@@ -129,15 +129,19 @@ Two Safari/WebKit failure modes are mitigated in the interop layer:
   just inside it can take up to `StabilizeAttempts` x `CaptureTimeoutMs` (90 s with 3 attempts).
 
 A stabilised capture costs at least one extra attempt (~2x a single capture), so the other engines take
-one capture by default. They stabilise too, with 3 attempts, only while an image in the element or a web
-font of the page is still loading: a capture copies the sizes of its moment, and until then an image
-without fixed dimensions is collapsed and text is measured in its fallback font. An element with a video
-poster always counts as loading, because the browser does not tell when a poster has arrived. A
-`StabilizeAttempts` you set applies to every engine.
+one capture by default. They stabilise too, with 3 attempts, only while the element can still change,
+because a capture copies the sizes and styles of its moment:
+
+- An image in the element is still loading. Without fixed dimensions it is collapsed until then.
+- A web font of the page is still loading. Text is measured in its fallback font until then.
+- An animation or transition in the element is running to its end. An endless one does not count.
+- The element holds a video poster or an iframe. The browser does not tell when those have loaded.
+
+A `StabilizeAttempts` you set applies to every engine.
 
 Stabilising is not waiting: 2 identical captures end it, even if a slow font arrives later, and
-`ToSvgAsync` never stabilises. When you capture an element right after rendering it, give its images
-fixed dimensions, or wait for them and for `document.fonts.ready` first.
+`ToSvgAsync` never stabilises. When you capture an element right after rendering it, wait for its images,
+its animations and `document.fonts.ready` first.
 
 Where captures are stabilised, subtrees with genuinely dynamic content (a running clock, an animation)
 never produce two identical captures; they take `StabilizeAttempts` captures and return the last one. Set

@@ -39,47 +39,53 @@ const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
 /**
  * Attempts when the caller sets none. A second render is only worth its cost where the first one can be
  * wrong: in WebKit, which rasterises before large embedded images have decoded, and in any engine while
- * the element is still loading. A render copies the sizes of its moment, when an image without fixed
- * dimensions is still collapsed and text is still measured in its fallback font; by the time it ends,
- * both have usually arrived.
+ * the element can still change. A render copies the sizes and styles of its moment, when a late image
+ * without fixed dimensions is still collapsed, text is still measured in its fallback font and an entry
+ * animation is half way; by the time it ends, they have usually settled.
  */
 function defaultStabilizeAttempts(node) {
-	return IS_WEBKIT || isStillLoading(node) ? 3 : 1;
+	return IS_WEBKIT || isFontLoading(node) || canStillChange(node) ? 3 : 1;
 }
 
-function isStillLoading(node) {
-	if (hasLoadingImage(node)) {
-		return true;
-	}
-
+function isFontLoading(node) {
 	// A web font starts loading only once layout needs it, and an element added just now has had no layout.
 	node.getBoundingClientRect();
 	return document.fonts.status === 'loading';
 }
 
 /**
- * Looks into open shadow roots too, because html-to-image captures them. A video poster always counts as
- * loading: the browser does not tell whether it has arrived.
+ * Whether the element, or an open shadow root in it - html-to-image captures those too - holds an image that
+ * is still loading or an animation that is still on its way to its end. A video poster and an iframe always
+ * count: the browser does not tell whether they have finished loading.
  */
-function hasLoadingImage(element) {
-	if ((element.localName === 'img' && !element.complete) || (element.localName === 'video' && element.poster)) {
+function canStillChange(root) {
+	if (root.getAnimations({ subtree: true }).some(isOnItsWayToAnEnd)) {
 		return true;
 	}
 
-	return [...element.children, ...(element.shadowRoot?.children ?? [])].some(hasLoadingImage);
+	// Never element.children: a form field named "children" replaces that property of its form.
+	return [root, ...root.querySelectorAll('*')].some(element =>
+		(element.localName === 'img' && !element.complete) ||
+		(element.localName === 'video' && element.poster) ||
+		element.localName === 'iframe' ||
+		(element.shadowRoot && canStillChange(element.shadowRoot)));
+}
+
+function isOnItsWayToAnEnd(animation) {
+	return animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime);
 }
 
 /**
  * Wrapper-level settings that must never reach html-to-image as options.
  */
-function captureSettings(options, node) {
+function captureSettings(options) {
 	const stabilizeAttempts = options?.stabilizeAttempts;
 	const captureTimeoutMs = options?.captureTimeoutMs;
 	// The C# options are int?, so non-finite values cannot arrive via the typed API - the
 	// isFinite guards only protect direct JS callers of this module (Infinity would make the
 	// stabilisation loop unbounded, and setTimeout coerces it to an immediate 0 ms timeout).
 	return {
-		stabilizeAttempts: Number.isFinite(stabilizeAttempts) && stabilizeAttempts >= 1 ? Math.floor(stabilizeAttempts) : defaultStabilizeAttempts(node),
+		stabilizeAttempts: Number.isFinite(stabilizeAttempts) && stabilizeAttempts >= 1 ? Math.floor(stabilizeAttempts) : null,
 		captureTimeoutMs: Number.isFinite(captureTimeoutMs) && captureTimeoutMs > 0 ? Math.floor(captureTimeoutMs) : DEFAULT_CAPTURE_TIMEOUT_MS,
 	};
 }
@@ -110,12 +116,13 @@ function withCaptureTimeout(promise, timeoutMs, label) {
  * once a vendored release contains it, this loop can be dropped in favour of forwarding
  * `stabilizeAttempts` to that upstream option.
  */
-async function captureStable(runCapture, toComparable, settings, label) {
+async function captureStable(node, runCapture, toComparable, settings, label) {
+	const stabilizeAttempts = settings.stabilizeAttempts ?? defaultStabilizeAttempts(node);
 	let previousComparable = null;
 	let result = null;
-	for (let attempt = 1; attempt <= settings.stabilizeAttempts; attempt++) {
+	for (let attempt = 1; attempt <= stabilizeAttempts; attempt++) {
 		result = await withCaptureTimeout(runCapture(), settings.captureTimeoutMs, label);
-		if (settings.stabilizeAttempts === 1) {
+		if (stabilizeAttempts === 1) {
 			return result;
 		}
 		let comparable;
@@ -262,13 +269,13 @@ async function captureDataUrl(target, format, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options, node);
+	const settings = captureSettings(options);
 
 	switch (format) {
 		case 'png':
-			return await captureStable(() => library.toPng(node, resolvedOptions), dataUrl => dataUrl, settings, 'toPng');
+			return await captureStable(node, () => library.toPng(node, resolvedOptions), dataUrl => dataUrl, settings, 'toPng');
 		case 'jpeg':
-			return await captureStable(() => library.toJpeg(node, resolvedOptions), dataUrl => dataUrl, settings, 'toJpeg');
+			return await captureStable(node, () => library.toJpeg(node, resolvedOptions), dataUrl => dataUrl, settings, 'toJpeg');
 		case 'svg':
 			// toSvg serialises without rasterising, so there is nothing to stabilise - only bound it.
 			return await withCaptureTimeout(library.toSvg(node, resolvedOptions), settings.captureTimeoutMs, 'toSvg');
@@ -311,13 +318,13 @@ export async function toStream(target, format, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options, node);
+	const settings = captureSettings(options);
 
 	if (format === 'pixelData') {
 		// Deliberately NOT library.toPixelData: it reads getImageData at the element's CSS size from a
 		// canvas pixel-ratio times larger, so on any high-density screen it returns only the top-left
 		// corner - and no dimensions to interpret the bytes with.
-		const canvas = await captureStable(() => library.toCanvas(node, resolvedOptions), c => pixelDigest(readPixels(c)), settings, 'toPixelData');
+		const canvas = await captureStable(node, () => library.toCanvas(node, resolvedOptions), c => pixelDigest(readPixels(c)), settings, 'toPixelData');
 		const pixels = readPixels(canvas);
 		const result = new Uint8Array(PIXEL_DATA_HEADER_BYTES + pixels.length);
 		const header = new DataView(result.buffer);
@@ -333,7 +340,7 @@ export async function toStream(target, format, options, errorListener) {
 	// Doing the canvas-to-blob step here is what makes ToJpegBytesAsync and Quality actually work.
 	// Even once https://github.com/bubkoo/html-to-image/pull/590 ships, keep this step: upstream's
 	// canvasToBlob calls canvas.toBlob, which encodeCanvas() below avoids.
-	const canvas = await captureStable(() => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
+	const canvas = await captureStable(node, () => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
 	const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
 	const quality = typeof resolvedOptions.quality === 'number' ? resolvedOptions.quality : 1;
 
@@ -366,7 +373,7 @@ function encodeCanvas(canvas, mimeType, quality) {
 export async function getFontEmbedCss(target, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
-	const settings = captureSettings(options, node);
+	const settings = captureSettings(options);
 	const fontCss = await withCaptureTimeout(library.getFontEmbedCSS(node, buildOptions(options, errorListener)), settings.captureTimeoutMs, 'getFontEmbedCSS');
 	return asTextBlob(fontCss);
 }
@@ -379,6 +386,6 @@ export async function toCanvas(target, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options, node);
-	return await captureStable(() => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
+	const settings = captureSettings(options);
+	return await captureStable(node, () => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
 }

@@ -100,15 +100,7 @@ public sealed class CaptureLifecycleTests
         // Arrange
         const string lateImageGlob = "**/img/late-image.svg";
         await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
-        await _fixture.Page.RouteAsync(lateImageGlob, async route =>
-        {
-            await Task.Delay(300);
-            await route.FulfillAsync(new RouteFulfillOptions
-            {
-                ContentType = "image/svg+xml",
-                Body = "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='400'><rect width='120' height='400' fill='#2a9d8f'/></svg>",
-            });
-        });
+        await _fixture.Page.RouteAsync(lateImageGlob, ServeLateImageAsync);
 
         try
         {
@@ -184,6 +176,97 @@ public sealed class CaptureLifecycleTests
         }
     }
 
+    /// <summary>
+    /// A first render taken while an entry animation runs shows it half way, and nothing tells whether the
+    /// document in an iframe has finished loading. An endless animation never settles, so waiting for it to
+    /// would only cost renders.
+    /// </summary>
+    [Theory]
+    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", false, true)]
+    [InlineData("<b style='animation: poster-fade 10s'>Entering</b>", true, true)]
+    [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", false, true)]
+    [InlineData("<b style='animation: poster-fade 1s infinite'>Spinning</b>", false, false)]
+    [InlineData("<b style='animation: poster-fade 1ms'>Entered</b>", false, false)]
+    public async Task Capture_ContentThatCanStillChange_RendersAgain(string markup, bool isInShadowRoot, bool canStillChange)
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        var isWebKit = await _fixture.Page.EvaluateAsync<bool>("() => navigator.vendor === 'Apple Computer, Inc.'");
+        await CountRendersAsync();
+
+        try
+        {
+            // Act
+            await _fixture.Page.EvaluateAsync(
+                $@"async ([markup, isInShadowRoot]) => {{
+                    const interop = await {ImportInterop};
+                    const poster = document.createElement('div');
+                    const host = poster.appendChild(document.createElement('div'));
+                    (isInShadowRoot ? host.attachShadow({{ mode: 'open' }}) : host).innerHTML =
+                        '<style>@keyframes poster-fade {{ from {{ opacity: 0; }} }}</style>' + markup;
+                    document.body.append(poster);
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    await interop.toCanvas(poster, {{ pixelRatio: 1, skipFonts: true }});
+                }}",
+                new object[] { markup, isInShadowRoot });
+
+            // Assert
+            var renderCount = await RenderCountAsync();
+            if (canStillChange || isWebKit)
+            {
+                Assert.InRange(renderCount, 2, 3);
+            }
+            else
+            {
+                Assert.Equal(1, renderCount);
+            }
+        }
+        finally
+        {
+            await StopCountingRendersAsync();
+        }
+    }
+
+    /// <summary>
+    /// A form exposes its fields as properties of itself, and they win over the built-in ones: a field named
+    /// "children" replaces <c>form.children</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("<input name='children' value='2'>")]
+    [InlineData("<select name='children'><option>2</option></select>")]
+    public async Task Capture_FormFieldNamedLikeADomProperty_IsCapturedWithItsLateImage(string field)
+    {
+        // Arrange
+        const string lateImageGlob = "**/img/late-image.svg";
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await _fixture.Page.RouteAsync(lateImageGlob, ServeLateImageAsync);
+
+        try
+        {
+            // Act
+            var heights = await _fixture.Page.EvaluateAsync<int[]>(
+                $@"async field => {{
+                    const interop = await {ImportInterop};
+                    const poster = document.createElement('div');
+                    poster.innerHTML = `<form>${{field}}<img src=""img/late-image.svg""></form>`;
+                    document.body.append(poster);
+                    const canvas = await interop.toCanvas(poster, {{ pixelRatio: 1 }});
+                    await poster.querySelector('img').decode();
+                    return [canvas.height, Math.round(poster.getBoundingClientRect().height)];
+                }}",
+                field);
+
+            // Assert
+            Assert.True(heights.Last() >= 400, $"Expected the image to have loaded, the element is {heights.Last()} px high.");
+            Assert.Equal(heights.Last(), heights.First());
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await _fixture.Page.UnrouteAsync(lateImageGlob);
+        }
+    }
+
     [Theory]
     [InlineData(1, 1, 1)]
     [InlineData(3, 2, 3)]
@@ -212,6 +295,16 @@ public sealed class CaptureLifecycleTests
         {
             await StopCountingRendersAsync();
         }
+    }
+
+    private static async Task ServeLateImageAsync(IRoute route)
+    {
+        await Task.Delay(300);
+        await route.FulfillAsync(new RouteFulfillOptions
+        {
+            ContentType = "image/svg+xml",
+            Body = "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='400'><rect width='120' height='400' fill='#2a9d8f'/></svg>",
+        });
     }
 
     private Task<int> RenderCountAsync()

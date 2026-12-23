@@ -22,8 +22,8 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;html-to-image;screenshot;png;jpeg;svg;dom-to-image;canvas;share</PackageTags>
     <!-- First three parts track the bundled html-to-image release; the fourth is this wrapper's own revision. -->
-    <Version>1.11.13.6</Version>
-    <PackageReleaseNotes>Faster: outside WebKit a capture of a loaded element now renders once instead of at least twice, so ImageLoadFailed is raised once per broken image there. StabilizeAttempts still defaults to 3 in WebKit (Safari, every iOS browser, .NET MAUI on iOS and Mac Catalyst), which can leave large images blank in the first render, and in every engine while an image in the element or a web font is still loading. Set StabilizeAttempts = 3 to get the old behaviour everywhere.</PackageReleaseNotes>
+    <Version>1.11.13.7</Version>
+    <PackageReleaseNotes>Fixes 1.11.13.6, which outside WebKit captures an element once instead of at least twice: a capture threw when a form in the element had a field named children, an image still loading in an iframe came out blank, and an element captured during its entry animation came out half faded. StabilizeAttempts now also defaults to 3 while an animation in the element is running to its end and for an element with an iframe.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
