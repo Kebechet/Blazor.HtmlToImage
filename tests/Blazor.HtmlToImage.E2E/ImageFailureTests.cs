@@ -69,6 +69,44 @@ public sealed class ImageFailureTests
         _fixture.AssertNoJsErrors();
     }
 
+    /// <summary>
+    /// Handling broken images must not cost the working ones: html-to-image ignores srcset and picture
+    /// sources as soon as it is given an image error handler.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Capture_ResponsiveImagesWhileBrokenOnesAreLeftBlank_ShowTheChosenSource(bool hasMissingImage)
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        const string blue = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='20'%3E%3Crect%20width='20'%20height='20'%20fill='blue'/%3E%3C/svg%3E";
+        var missingImage = hasMissingImage
+            ? "<img src='img/missing.png' alt='' width='20' height='20' style='position: absolute; left: 0; top: 60px'>"
+            : string.Empty;
+        var markup = $"""
+            <picture><source srcset="{blue}"><img src="{RedPlaceholder}" alt="" width="20" height="20" style="position: absolute; left: 0; top: 0"></picture>
+            <img srcset="{blue} 1x" src="{RedPlaceholder}" alt="" width="20" height="20" style="position: absolute; left: 0; top: 30px">
+            {missingImage}
+            """;
+        await _fixture.Page.RouteAsync(MissingImageGlob, route => route.FulfillAsync(new RouteFulfillOptions { Status = 404 }));
+
+        try
+        {
+            // Act
+            var capture = await _fixture.CaptureMarkupAsync(markup, new { shouldLeaveBrokenImagesBlank = true }, [[10, 10], [10, 40], [10, 70]]);
+
+            // Assert
+            Assert.Null(capture.Error);
+            Assert.Equal(["0,0,255,255", "0,0,255,255", "0,0,0,0"], capture.Colors);
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await _fixture.Page.UnrouteAsync(MissingImageGlob);
+        }
+    }
+
     [Fact]
     public async Task Capture_MissingImageWithAPlaceholder_ShowsThePlaceholderAndReportsTheImage()
     {

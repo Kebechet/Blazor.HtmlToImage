@@ -115,14 +115,14 @@
             An image that cannot be loaded fails the capture, with an error that names it.
             <code>ShouldLeaveBrokenImagesBlank</code> completes the capture without the image instead,
             and <code>ImagePlaceholder</code> shows another picture in place of one that cannot be
-            downloaded. The <code>ImageLoadFailed</code> event reports every such image in all 3 cases.
+            downloaded. The <code>ImageLoadFailed</code> event reports the image in all 3 cases.
         </Description>
         <Template>
             <CapturePlayground TestId="broken"
                                Kind="CapturePlayground.CaptureKind.Png"
                                ShowBrokenImage="true"
                                Options="_brokenImageOptions"
-                               Hint="The ImageLoadFailed event reports every image that fails to load during a capture. The poster contains a deliberately unresolvable image - the panel counts what the event delivered, and the capture still completes, because this story sets ShouldLeaveBrokenImagesBlank." />
+                               Hint="The ImageLoadFailed event reports an image that fails to load during a capture. The poster contains a deliberately unresolvable image - the panel counts what the event delivered, and the capture still completes, because this story sets ShouldLeaveBrokenImagesBlank." />
         </Template>
     </Story>
 
@@ -159,15 +159,16 @@
         <Description>
             <code>SkipFonts</code> avoids downloading and embedding web fonts entirely - much faster
             when the capture uses none. <code>PreferredFontFormat</code> narrows the embed to one
-            format. <code>CacheBust</code> and <code>IncludeQueryParams</code> control how resource
-            URLs are keyed, which is what to reach for when a capture keeps picking up a stale image.
+            format. <code>CacheBust</code> bypasses the browser's cache, which is what to reach for when a
+            capture keeps picking up a stale image. <code>IncludeQueryParams = false</code> loads URLs that
+            differ only in their query string once.
         </Description>
         <Template>
             <CapturePlayground TestId="fonts"
                                Kind="CapturePlayground.CaptureKind.Png"
                                ShouldProbeFontCss="true"
                                Options="_fontOptions"
-                               Hint="SkipFonts avoids downloading and embedding web fonts entirely; PreferredFontFormat narrows the embed to one format; CacheBust and IncludeQueryParams control how resource URLs are cached. The story also calls GetFontEmbedCssAsync first and reports the CSS length in the panel - 0 is correct here, since the demo uses no web fonts." />
+                               Hint="SkipFonts avoids downloading and embedding web fonts entirely; PreferredFontFormat narrows the embed to one format; CacheBust bypasses the browser's cache; IncludeQueryParams = false loads URLs that differ only in their query string once. The story also calls GetFontEmbedCssAsync first and reports the CSS length in the panel - 0 is correct here, since the demo uses no web fonts." />
         </Template>
     </Story>
 
@@ -297,7 +298,7 @@
         SkipFonts = true,
         PreferredFontFormat = "woff2",
         CacheBust = true,
-        IncludeQueryParams = true,
+        IncludeQueryParams = false,
         SkipAutoScale = true,
         PixelRatio = 1,
     };

@@ -4,8 +4,8 @@ namespace Kebechet.Blazor.HtmlToImage;
 
 /// <summary>
 /// Options forwarded to html-to-image. Every member is nullable: leaving one unset is the only
-/// signal for "keep html-to-image's own default", so the wrapper never invents a default upstream
-/// does not have.
+/// signal for "keep html-to-image's own default". The one default this package changes is
+/// <see cref="StabilizationAttempts"/> in WebKit.
 /// </summary>
 /// <remarks>
 /// Upstream options that are JavaScript functions cannot cross JS interop without a round-trip per
@@ -59,6 +59,12 @@ public sealed class HtmlToImageOptions
     /// <remarks>
     /// ⚠️ A property that is needed but not named is lost without an error. Compare the picture with
     /// one captured without this option.
+    /// <para>
+    /// ⚠️ With this option or <see cref="IncludeStyleProperties"/>, html-to-image does not move a captured
+    /// element that is itself positioned back to the corner of the picture: one with
+    /// <c>position: fixed; bottom: 0</c> gives a blank picture. Set <c>position</c> to <c>static</c> in
+    /// <see cref="Style"/> for such an element.
+    /// </para>
     /// </remarks>
     [JsonPropertyName("stylePropertiesBySelector")]
     public Dictionary<string, string[]>? StylePropertiesBySelector { get; set; }
@@ -93,12 +99,16 @@ public sealed class HtmlToImageOptions
     public string? ImagePlaceholder { get; set; }
 
     /// <summary>
-    /// Leaves an image that cannot be loaded blank and completes the capture. By default such an image
-    /// fails the capture, with an error that names it.
+    /// Leaves an <c>img</c> or an SVG <c>image</c> that cannot be loaded blank and completes the capture. By
+    /// default such an image fails the capture, with an error that names it.
     /// </summary>
     /// <remarks>
     /// Subscribing to <see cref="IHtmlToImageService.ImageLoadFailed"/> only reports the image; it does
     /// not change whether the capture fails.
+    /// <para>
+    /// An image that was downloaded but cannot be decoded makes the package capture the element a second
+    /// time. Images chosen through <c>srcset</c> or <c>picture</c> can be wrong or blank in that capture.
+    /// </para>
     /// </remarks>
     [JsonPropertyName("shouldLeaveBrokenImagesBlank")]
     public bool? ShouldLeaveBrokenImagesBlank { get; set; }
@@ -160,9 +170,10 @@ public sealed class HtmlToImageOptions
 
     /// <summary>
     /// How many times the picture is drawn from the one copy of the element, 1 to 10; the last drawing is
-    /// returned. By default html-to-image draws once, and more often only in browser versions known to
-    /// draw an incomplete first picture. Raise it when large images come back blank. It does not wait for
-    /// content that is still loading, because the element is copied only once.
+    /// returned. Defaults to 3 in WebKit, so in Safari and in every iOS app, where a large CSS background
+    /// image is missing from the first drawing; elsewhere html-to-image decides, and usually draws once. Set 1
+    /// to save that time when the element has no such background. It does not wait for content that is still
+    /// loading, because the element is copied only once.
     /// </summary>
     [JsonPropertyName("stabilizationAttempts")]
     public int? StabilizationAttempts { get; set; }
@@ -170,7 +181,7 @@ public sealed class HtmlToImageOptions
     /// <summary>
     /// Upper bound in milliseconds before a capture fails with an error. It applies to copying the
     /// element and to drawing the picture separately, so a capture can take up to twice as long.
-    /// Defaults to 30000; 0 removes the bound.
+    /// Defaults to 30000; 0 removes the bound, and a negative value fails the capture.
     /// </summary>
     [JsonPropertyName("timeout")]
     public int? CaptureTimeoutMs { get; set; }

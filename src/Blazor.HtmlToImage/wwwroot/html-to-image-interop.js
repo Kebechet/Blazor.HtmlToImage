@@ -67,6 +67,15 @@ function compileStyleProperties(stylePropertiesBySelector, includeStylePropertie
 	};
 }
 
+const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
+
+/**
+ * WebKit finishes the first drawing of a large CSS background image before it has decoded the image, so the
+ * image is missing. Upstream draws again only in desktop Safari 27.2, which leaves out iOS and every WKWebView.
+ * 3 is what upstream uses there. It is not a guarantee: on a page short of memory the image can still be missing.
+ */
+const WEBKIT_STABILIZATION_ATTEMPTS = 3;
+
 const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 /**
@@ -89,7 +98,7 @@ function buildOptions(options, errorListener) {
 	const { excludeCssClasses, excludeSelector, stylePropertiesBySelector, shouldLeaveBrokenImagesBlank, fetchRequestInit, ...result } =
 		withoutUnsetMembers(options ?? {});
 
-	result.exclude = (excludeCssClasses ?? []).map(cssClass => `.${CSS.escape(cssClass)}`);
+	result.exclude = (excludeCssClasses ?? []).filter(Boolean).map(cssClass => `.${CSS.escape(cssClass)}`);
 	if (excludeSelector) {
 		result.exclude.push(excludeSelector);
 	}
@@ -100,12 +109,17 @@ function buildOptions(options, errorListener) {
 		result.fetchRequestInit = withoutUnsetMembers(fetchRequestInit);
 	}
 	if (shouldLeaveBrokenImagesBlank) {
-		result.onImageErrorHandler = blankBrokenImage;
+		result.imagePlaceholder ??= TRANSPARENT_PIXEL;
+	}
+	if (IS_WEBKIT) {
+		result.stabilizationAttempts ??= WEBKIT_STABILIZATION_ATTEMPTS;
 	}
 	// Wired only when something is subscribed, so an unsubscribed capture pays no interop cost.
 	if (errorListener) {
+		const reportedImages = new Set();
 		result.onEvent = (event) => {
-			if (event.type === 'warning' && event.diagnostic.kind === 'image') {
+			if (event.type === 'warning' && event.diagnostic.kind === 'image' && !reportedImages.has(event.diagnostic.resource)) {
+				reportedImages.add(event.diagnostic.resource);
 				errorListener.invokeMethodAsync('OnImageLoadFailed', event.diagnostic.resource)
 					// Fire-and-forget: a scope torn down mid-capture disposes the reference, and that
 					// rejection must not surface as an unhandled one.
@@ -118,14 +132,30 @@ function buildOptions(options, errorListener) {
 }
 
 /**
+ * A transparent placeholder covers the images that cannot be downloaded. One that was downloaded but cannot be decoded
+ * needs upstream's image error handler, and with a handler upstream stops selecting srcset and picture
+ * sources. So the handler is used only in a second capture, once such an image has failed the first.
+ */
+async function captureNode(functionName, node, options, shouldLeaveBrokenImagesBlank) {
+	const library = await getLibrary();
+	try {
+		return await library[functionName](node, options);
+	} catch (error) {
+		if (!shouldLeaveBrokenImagesBlank || error?.diagnostic?.reason !== 'decode') {
+			throw error;
+		}
+		return await library[functionName](node, { ...options, onImageErrorHandler: blankBrokenImage });
+	}
+}
+
+/**
  * Runs one of html-to-image's functions. Blazor passes only an error's message on to .NET, and upstream's messages
  * name neither the image that failed nor the option that raises the time limit.
  */
 async function runLibrary(functionName, target, options, errorListener) {
-	const library = await getLibrary();
 	const node = resolveNode(target);
 	try {
-		return await library[functionName](node, buildOptions(options, errorListener));
+		return await captureNode(functionName, node, buildOptions(options, errorListener), options?.shouldLeaveBrokenImagesBlank);
 	} catch (error) {
 		const diagnostic = error?.diagnostic;
 		if (diagnostic) {

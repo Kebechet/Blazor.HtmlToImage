@@ -15,7 +15,7 @@ Blazor wrapper for [html-to-image](https://github.com/bubkoo/html-to-image): cap
 
 The html-to-image build is **vendored and pinned** inside the package and injected by a Blazor JS initializer, so there is no npm step, no CDN, and no `<script>` tag to add. That matters beyond convenience: a CDN reference breaks a MAUI or hybrid app offline, lets a shipped store build change behaviour without a release, and counts as downloading executable code at runtime under App Store guideline 2.5.2.
 
-**[Live storybook](https://kebechet.github.io/Blazor.HtmlToImage/)** - interactive stories for every feature.
+**[Live storybook](https://kebechet.github.io/Blazor.HtmlToImage/)** - interactive stories for the main features.
 
 ## Installation
 
@@ -122,28 +122,34 @@ new HtmlToImageOptions
 }
 ```
 
-A node matched by several selectors keeps the properties of all of them, and one matched by none keeps every style. On a poster with 372 SVG paths this took a capture from 907 to 480 ms on a Pixel 6 and from 626 to 314 ms on an iPhone 11.
+A node matched by several selectors keeps the properties of all of them, and one matched by none keeps every style. On a poster with 372 SVG paths this took a capture from 2.3 to 1.2 s on a Samsung A53 and from 1.4 to 0.7 s on an iPhone 11.
 
 ⚠️ A property that is needed but not named is lost without an error. Compare the picture with one captured without the option.
+
+⚠️ With this option or `IncludeStyleProperties`, html-to-image does not move a captured element that is itself positioned back to the corner of the picture: one with `position: fixed; bottom: 0` gives a blank picture. Add `Style = new() { ["position"] = "static" }` for such an element.
 
 ### A capture is a snapshot of the moment you call it
 
 The element is copied once, and the picture is drawn from that copy. What arrives later is missing: an image or a style sheet that is still loading, a font, the end of an entry animation. When you capture an element right after rendering it, wait for those first. `WaitForFonts = true` waits for the fonts.
 
+The page keeps working while a large element is being copied, so a change in the middle of it can end up half in the picture. `CloneTimeSliceMs = 0` copies the element in one go, and blocks the page for that long.
+
 `CaptureTimeoutMs` (default 30000, 0 for no limit) ends a capture that would otherwise wait forever, for example for an image request that never answers. It applies to copying the element and to drawing the picture separately.
 
-`StabilizationAttempts` draws the picture several times from the same copy and returns the last drawing. html-to-image already does that by itself in the browser versions it knows to need it, so set the option only when large images come back blank.
+`StabilizationAttempts` draws the picture several times from the same copy and returns the last drawing. In WebKit, so in Safari and in every iOS app, it defaults to 3, because a large CSS background image is missing from the first drawing there. Set it to 1 to save that time when the element has no such background. An `<img>` does not have this problem, so prefer one for a picture that must not be missing.
 
 ### Images that cannot be loaded
 
-By default an image that cannot be loaded fails the capture, with an error that names the image and the reason. Two options change that:
+By default an `<img>` or an SVG `<image>` that cannot be loaded fails the capture, with an error that names the image and the reason. So does the poster of a `<video>`. Two options change that:
 
 | Option | What happens |
 |---|---|
-| `ShouldLeaveBrokenImagesBlank = true` | The capture completes and the image's place stays blank |
+| `ShouldLeaveBrokenImagesBlank = true` | The capture completes and the image's place stays blank. An image that was downloaded but cannot be decoded makes the package capture the element a second time, and images chosen through `srcset` or `<picture>` can be wrong or blank in that capture. A video poster that cannot be decoded still fails it |
 | `ImagePlaceholder = "data:..."` | An image that cannot be downloaded is replaced by this one. An image that was downloaded but cannot be decoded still fails the capture |
 
-The `ImageLoadFailed` event reports every such image in all of these cases, CSS background images included. It only reports; subscribing does not change whether the capture fails.
+A CSS background image never fails the capture. When it cannot be loaded, it is left out.
+
+The `ImageLoadFailed` event reports the URLs of images that cannot be loaded. It only reports; subscribing does not change whether the capture fails. Two kinds of image are not reported: those after an image that has failed the capture, and CSS background images that were downloaded but cannot be decoded.
 
 ## Upgrading from 1.11.13.x
 
@@ -153,6 +159,12 @@ The `ImageLoadFailed` event reports every such image in all of these cases, CSS 
 - **Subscribing to `ImageLoadFailed` no longer makes the capture succeed.** Set `ShouldLeaveBrokenImagesBlank = true` to keep that behaviour.
 - **`ImageLoadFailed` reports the image's URL**, also when `ImagePlaceholder` replaces the image. For a data URL it reports only the media type part.
 - **URLs that differ only in their query string are different images now.** Set `IncludeQueryParams = false` to treat them as one.
+- **Elements with hundreds of nodes are copied more slowly**, because every style of every node is copied. SVG figures are affected most; see [Faster captures](#faster-captures-of-elements-with-many-nodes).
+- **The page can change while an element is being copied.** Set `CloneTimeSliceMs = 0` to rule that out.
+- **A scrolled element is captured at its scroll position**, no longer from its top.
+- **`CaptureTimeoutMs = 0` removes the time limit** and a negative value fails the capture. Both meant 30 seconds.
+- **A capture without a size fails** instead of returning an empty picture: a hidden element, `Width = 0` or `CanvasWidth = 0`.
+- **`Quality = 0` is the lowest JPEG quality.** It was treated as 1.
 - **The download grows** from about 7 to 105 KB gzipped.
 
 ## Coverage vs. html-to-image 2.3.3
@@ -161,7 +173,7 @@ Every upstream function that captures an element is reachable, and so is every o
 
 **Entry points:** `toPng`, `toJpeg`, `toSvg`, `toCanvas` and `getFontEmbedCSS` map to `ToPngAsync`, `ToJpegAsync`, `ToSvgAsync`, `ToCanvasAsync` and `GetFontEmbedCssAsync`. `ToPixelDataAsync` returns the width and height with the bytes, so it calls `toImageData` rather than `toPixelData`. `toBlob`'s role is served by `ToPngBytesAsync` and `ToJpegBytesAsync` - see the deviation below. `createRenderer`, which shares resources and plugins between captures, is not exposed.
 
-**Options:** 22 of 34 are passed on under upstream's names. 4 more are JavaScript functions or have a form that is easier to use from .NET, so they are reshaped:
+**Options:** 22 of 34 are passed on as they are, under upstream's names except for `timeout`, which is `CaptureTimeoutMs` here. 4 more are JavaScript functions or have a form that is easier to use from .NET, so they are reshaped:
 
 | Upstream | Here |
 |---|---|
@@ -176,11 +188,13 @@ The other 8 are left out: `filter`, `stylesheetFilter`, `onClone`, `onCloneNode`
 
 Coverage is measured against html-to-image's published type definitions, `lib/types.d.ts`, and re-checked on every upstream version bump.
 
-### One deliberate deviation from upstream
+### Deliberate deviations from upstream
 
 ⚠️ **`ToPngBytesAsync` and `ToJpegBytesAsync` never call `canvas.toBlob`,** which is what upstream's `toBlob` uses.
 
 They take the data URL and decode it into a `Blob`. In the Android WebView, and so in every .NET MAUI app on Android, `canvas.toBlob` took 4.2 s to encode a 1812 x 2764 PNG that `toDataURL` encoded in 0.1 s, to the same bytes (Pixel 6, WebView 159). Pinned by the `Capture_PngBytesWhileCanvasToBlobNeverCallsBack_StillReturnsThePng` browser test. `JpegDpi` is the exception: upstream writes the density through `canvas.toBlob`.
+
+⚠️ **`StabilizationAttempts` defaults to 3 in WebKit.** Upstream draws once on iOS, and every tested CSS background image, 600 x 600 px and larger, was missing from the picture on an iPhone 11 (iOS 26.2). With 2 and with 3 drawings none was missing in 36 captures each, but on a page with 5 images of 1200 x 1200 px it was still missing in 2 of 3 runs. Pinned by the `Capture_LargeBackgroundImage_IsDrawn` browser test.
 
 ## Captures stall in hidden tabs
 

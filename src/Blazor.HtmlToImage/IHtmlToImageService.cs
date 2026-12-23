@@ -91,12 +91,14 @@ public interface IHtmlToImageService
     Task<IJSObjectReference> ToCanvasAsync(string elementId, HtmlToImageOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Raised for every image that fails to load during a capture, background images included, with its URL.
+    /// Raised with the URL of an image that fails to load during a capture, once per URL. A CSS background
+    /// image is reported only when it cannot be downloaded.
     /// </summary>
     /// <remarks>
     /// It only reports. Whether the capture then fails, shows <see cref="HtmlToImageOptions.ImagePlaceholder"/>
     /// or leaves the image blank is decided by the options; see
-    /// <see cref="HtmlToImageOptions.ShouldLeaveBrokenImagesBlank"/>.
+    /// <see cref="HtmlToImageOptions.ShouldLeaveBrokenImagesBlank"/>. An image that fails the capture ends it, so
+    /// images after it are not reported.
     /// <para>
     /// For an image given as a data URL only the start with its media type is reported, such as
     /// <c>data:image/png</c>.

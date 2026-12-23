@@ -105,6 +105,7 @@ report({ stage: 'head-parsed', userAgent: navigator.userAgent });
   <div class="cell" data-fixture="noise2"     data-expected="ink" data-any-ink="true"><img data-noise="2" alt=""></div>
   <div class="cell" data-fixture="noise3"     data-expected="ink" data-any-ink="true"><img data-noise="3" alt=""></div>
   <div class="cell" data-fixture="noise4"     data-expected="ink" data-any-ink="true"><img data-noise="4" alt=""></div>
+  <div class="cell" data-fixture="noise-bg"   data-expected="ink" data-any-ink="true"><div class="bgbox" data-bg-noise="5"></div></div>
 </div>
 
 <div id="report"></div>
@@ -209,8 +210,8 @@ async function setFixtureSources(runTag) {
   const dataImg = root.querySelector('.data-url-img');
   dataImg.src = makeDataUrlPng(runTag);
   waits.push(whenImageReady(dataImg));
-  for (const box of root.querySelectorAll('[data-bg-asset]')) {
-    const url = box.dataset.bgAsset + '?v=' + runTag;
+  for (const box of root.querySelectorAll('[data-bg-asset], [data-bg-noise]')) {
+    const url = box.dataset.bgAsset ? box.dataset.bgAsset + '?v=' + runTag : makeNoiseDataUrl(Number(box.dataset.bgNoise), runTag);
     box.style.backgroundImage = 'url("' + url + '")';
     const pre = new Image();
     pre.src = url;

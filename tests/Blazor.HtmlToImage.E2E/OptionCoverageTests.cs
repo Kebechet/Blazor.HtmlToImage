@@ -204,6 +204,92 @@ public sealed class OptionCoverageTests
         _fixture.AssertNoJsErrors();
     }
 
+    /// <summary>
+    /// WebKit finishes the first drawing of a large CSS background image before it has decoded the image.
+    /// </summary>
+    [Fact]
+    public async Task Capture_LargeBackgroundImage_IsDrawn()
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        const int captureCount = 3;
+        var colors = new List<string>();
+
+        // Act
+        for (var i = 0; i < captureCount; i++)
+        {
+            // Every capture gets an image of its own, because a decoded one is drawn at once.
+            var imageUrl = await _fixture.Page.EvaluateAsync<string>(
+                @"async size => {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = canvas.height = size;
+                    const context = canvas.getContext('2d');
+                    context.fillStyle = 'red';
+                    context.fillRect(0, 0, size, size);
+                    return URL.createObjectURL(await new Promise(resolve => canvas.toBlob(resolve)));
+                }",
+                1000 + i);
+            var capture = await _fixture.CaptureMarkupAsync($"<div style='height: 100px; background: url({imageUrl}) 0 0 / cover'></div>", new { }, [[50, 50]]);
+            Assert.Null(capture.Error);
+            colors.AddRange(capture.Colors);
+        }
+
+        // Assert
+        // WebKit never tells when the image is ready, so a rare blank one remains possible.
+        Assert.True(colors.Count(x => x == "255,0,0,255") >= captureCount - 1, $"Sampled: {string.Join(" | ", colors)}");
+        _fixture.AssertNoJsErrors();
+    }
+
+    [Fact]
+    public async Task ExcludeCssClasses_EmptyName_IsIgnored()
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+
+        // Act
+        var capture = await _fixture.CaptureMarkupAsync("<div style='height: 100px; background: red'></div>", new { excludeCssClasses = new[] { "" } }, [[50, 50]]);
+
+        // Assert
+        Assert.Null(capture.Error);
+        Assert.Equal(["255,0,0,255"], capture.Colors);
+        _fixture.AssertNoJsErrors();
+    }
+
+    /// <summary>The server answers each query string with a colour of its own.</summary>
+    [Theory]
+    [InlineData(null, "255,0,0,255", "0,0,255,255")]
+    [InlineData(false, "255,0,0,255", "255,0,0,255")]
+    public async Task IncludeQueryParams_UrlsDifferingInTheirQuery_AreOneImageOnlyWhenFalse(bool? includeQueryParams, params string[] expectedColors)
+    {
+        // Arrange
+        const string imageGlob = "**/img/colour.svg*";
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await _fixture.Page.RouteAsync(imageGlob, route => route.FulfillAsync(new RouteFulfillOptions
+        {
+            ContentType = "image/svg+xml",
+            Body = $"<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='{(route.Request.Url.Contains("red") ? "red" : "blue")}'/></svg>",
+        }));
+        const string markup = """
+            <img src="img/colour.svg?red" alt="" width="20" height="20" style="position: absolute; left: 0; top: 0">
+            <img src="img/colour.svg?blue" alt="" width="20" height="20" style="position: absolute; left: 0; top: 30px">
+            """;
+
+        try
+        {
+            // Act
+            var capture = await _fixture.CaptureMarkupAsync(markup, new { includeQueryParams }, [[10, 10], [10, 40]]);
+
+            // Assert
+            Assert.Null(capture.Error);
+            Assert.Equal(expectedColors, capture.Colors);
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await _fixture.Page.UnrouteAsync(imageGlob);
+        }
+    }
+
     /// <summary>Utility classes such as Tailwind's contain characters a CSS selector would read as syntax.</summary>
     [Theory]
     [InlineData("md:hidden")]
