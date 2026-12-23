@@ -37,6 +37,9 @@ const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
 const DEFAULT_STABILIZE_ATTEMPTS = 3;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
 const MAX_FRAME_WAIT_MS = 500;
+// The computed styles that change a picture without moving anything. Reading all of them would cost far more.
+const VISIBLE_STYLES = ['opacity', 'visibility', 'transform', 'color', 'backgroundColor', 'backgroundImage', 'borderColor', 'borderRadius',
+	'boxShadow', 'filter', 'clipPath', 'fill', 'stroke', 'textAlign', 'textDecoration', 'fontWeight'];
 
 /**
  * Wrapper-level settings that must never reach html-to-image as options.
@@ -72,10 +75,9 @@ function withCaptureTimeout(promise, timeoutMs, label) {
 
 /**
  * Reads what makes the element look the way it does, cheaply enough to do it around every render: sizes and
- * positions within the element, text, attributes, field values, loaded media and fonts, style sheets, and how
- * far animations have got. Excluded nodes are left out, because the picture does not show them.
- * Only a few computed styles are read, to stay cheap: what a script edits inside an existing style rule shows
- * only when it also changes one of the values above.
+ * positions within the element, text, attributes, field values, the most visible styles, loaded media and
+ * fonts, style sheets, and how far animations have got. Excluded nodes are left out, because the picture does
+ * not show them.
  */
 function readState(root, isIncluded) {
 	const values = [];
@@ -101,8 +103,8 @@ function readState(root, isIncluded) {
 		const style = getComputedStyle(element);
 		values.push(
 			roundToTenth(box.left - origin.left), roundToTenth(box.top - origin.top), roundToTenth(box.width), roundToTenth(box.height),
-			style.opacity, style.transform, style.color, style.backgroundColor, readAttributes(element), element.value, element.currentSrc,
-			element.complete, element.naturalWidth, element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA, element.currentTime);
+			...VISIBLE_STYLES.map(name => style[name]), readAttributes(element), element.value, element.checked, element.currentSrc, element.complete,
+			element.naturalWidth, element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA, element.currentTime);
 		if (element.localName === 'canvas') {
 			// Reading what a script has drawn is not cheap, so a canvas counts as changed every time: NaN never equals itself.
 			values.push(NaN);
@@ -118,7 +120,9 @@ function readState(root, isIncluded) {
 
 	readTree(root);
 	// A theme or a "ready" class usually sits on an ancestor.
-	for (let ancestor = getParent(root); ancestor; ancestor = getParent(ancestor)) {
+	const ancestors = new Set();
+	for (let ancestor = getParent(root); ancestor && !ancestors.has(ancestor); ancestor = getParent(ancestor)) {
+		ancestors.add(ancestor);
 		values.push(readAttributes(ancestor));
 		scopes.add(ancestor.getRootNode());
 	}
@@ -140,8 +144,13 @@ function readAttributes(element) {
 	return Array.from(element.attributes, attribute => `${attribute.name}=${attribute.value}`).join('\n');
 }
 
+/**
+ * Only a shadow root has a host: `document.host` is whatever element on the page is named "host". A form field
+ * named "parentElement" can still lead back down, so a caller that climbs must stop at an element it has seen.
+ */
 function getParent(element) {
-	return element.parentElement ?? element.getRootNode().host;
+	const rootNode = element.getRootNode();
+	return element.parentElement ?? (rootNode.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? rootNode.host : null);
 }
 
 function roundToTenth(value) {

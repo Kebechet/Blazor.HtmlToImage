@@ -131,12 +131,13 @@ Two Safari/WebKit failure modes are mitigated in the interop layer:
 A stabilised capture costs at least one extra attempt (~2x a single capture). The other engines draw a
 complete picture at once, so there a quick check of the element before and after each attempt also ends the
 capture, usually after the first one. The check compares sizes and positions, text, attributes (those of its
-ancestors too), field values, loaded images, videos and fonts, style sheets and running animations. If any of
-that changed during the attempt, another one follows. A `<canvas>` in the element always leads to another
-attempt, because what a script draws on it cannot be checked cheaply. Excluded elements do not count.
+ancestors too), field values, the most visible styles, loaded images, videos and fonts, added or removed style
+sheets, and how far the animations in the element have got. If any of that changed during the attempt, another
+one follows, up to `StabilizeAttempts`. A `<canvas>` in the element always counts as changed, because what a
+script draws on it cannot be checked cheaply. Excluded elements do not count.
 
-The check does not look at pixels. Set `StabilizeAttempts = 3` to compare the pictures themselves on every
-engine, for example for an element that a script restyles by editing existing style rules.
+The check does not look at pixels, so a change to a rarer style can go unnoticed when it lands during the
+capture. Set `StabilizeAttempts = 3` to compare the pictures themselves on every engine.
 
 Stabilising is not waiting: what arrives after the last attempt is missing, and `ToSvgAsync` never
 stabilises. When you capture an element right after rendering it, wait for its images, its animations and

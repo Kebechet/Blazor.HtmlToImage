@@ -153,6 +153,12 @@ public sealed class CaptureLifecycleTests
     [InlineData("<b>Theme class on an ancestor</b>", "document.body.classList.add('dark')")]
     [InlineData("<b>Pushed aside by a neighbour</b>", "poster.insertAdjacentHTML('beforebegin', '<i style=\"float: left; width: 50px; height: 9px\"></i>')")]
     [InlineData("<b>Colour fading in on an ancestor</b>", "poster.parentElement.animate({ color: ['red', 'blue'] }, 10000).currentTime = 5000")]
+    [InlineData("<style>b { border: 1px solid red; }</style><b>Style rule edited by a script</b>", "poster.firstChild.sheet.cssRules[0].style.borderColor = 'blue'")]
+    [InlineData("<b>Style sheet adopted by the page</b>", "document.adoptedStyleSheets = [new CSSStyleSheet()]")]
+    [InlineData("<b>Moved into a form with a field named like a DOM property</b>", "document.body.insertAdjacentHTML('beforeend', '<form><input name=\"parentElement\"></form>'); document.body.lastElementChild.append(poster.parentElement)")]
+    [InlineData("<input>", "poster.firstChild.value = 'Later'")]
+    [InlineData("<input type='checkbox'>", "poster.firstChild.checked = true")]
+    [InlineData($"<video poster='{SmallImage}'></video>", "poster.firstChild.currentTime = 5")]
     [InlineData("<svg><circle r='9' stroke='red' stroke-dasharray='1 60'/></svg>", "poster.querySelector('circle').setAttribute('stroke-dasharray', '50 60')")]
     [InlineData("<style>@keyframes fade { from { opacity: 0; } } b::before { content: '*'; animation: fade 10s; }</style><b>Animation</b>", "poster.getAnimations({ subtree: true })[0].currentTime = 5000")]
     [InlineData($"<img src='{SmallImage}' width='20' height='20'>", $"poster.firstChild.src = '{OtherSmallImage}'; await poster.firstChild.decode()")]
@@ -173,13 +179,15 @@ public sealed class CaptureLifecycleTests
 
     /// <summary>
     /// What the picture does not show must not cost a second render: the pressed look of an excluded Share
-    /// button, the element moving on the page, or content that only looks as if it could still change. Nor may a
-    /// page that stops drawing frames keep the capture waiting.
+    /// button, the element moving on the page, or content that only looks as if it could still change. Nor may
+    /// the check keep the capture waiting: on a page that stops drawing frames, or one where
+    /// <c>document.host</c> is an element, which leads from the document back into the page.
     /// </summary>
     [Theory]
     [InlineData("<b>Poster</b><button class='excluded'>Share</button>", "poster.lastChild.textContent = 'Sharing...'")]
     [InlineData("<b>Poster</b>", "poster.parentElement.before('Text above the poster')")]
     [InlineData("<b>Poster</b>", "if (navigator.vendor !== 'Apple Computer, Inc.') { window.requestAnimationFrame = () => 0; }")]
+    [InlineData("<b>Poster</b><form name='host'></form>", "")]
     [InlineData("<iframe srcdoc='<b>Frame</b>'></iframe>", "")]
     [InlineData($"<video poster='{SmallImage}'></video>", "")]
     public async Task Capture_PictureDoesNotChangeDuringTheFirstRender_RendersAgainOnlyInWebKit(string markup, string change)
@@ -244,7 +252,7 @@ public sealed class CaptureLifecycleTests
                     panel.remove();
                 }}
             }}",
-            new object[] { markup, change });
+            new object[] { markup, change }).WaitAsync(TimeSpan.FromSeconds(60));
     }
 
     /// <summary>
