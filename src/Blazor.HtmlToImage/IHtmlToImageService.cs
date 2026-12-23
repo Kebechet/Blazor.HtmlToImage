@@ -100,10 +100,14 @@ public interface IHtmlToImageService
     /// Raised for every image that fails to load during a capture, carrying the source that failed.
     /// </summary>
     /// <remarks>
+    /// Raised once per render, so a capture that renders more than once (see
+    /// <see cref="HtmlToImageOptions.StabilizeAttempts"/>) reports the same image again.
+    /// <para>
     /// Upstream exposes this as the <c>onImageErrorHandler</c> option - a JavaScript callback, which
     /// cannot be modelled as an option value. It is surfaced as an event instead, wired through a
     /// <c>DotNetObjectReference</c> only while something is subscribed, so an unsubscribed capture
     /// pays no interop cost.
+    /// </para>
     /// <para>
     /// The source is what upstream had assigned to the cloned image when it failed: for an image
     /// whose bytes do not decode that is a data URL of those bytes, not the original URL. Only its
