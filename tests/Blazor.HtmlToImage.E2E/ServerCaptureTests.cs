@@ -11,9 +11,6 @@ public sealed class ServerCaptureTests
 {
     private const int SignalRMessageLimitBytes = 32 * 1024;
 
-    /// <summary>MAX_REPORTED_IMAGE_SOURCE_LENGTH in html-to-image-interop.js.</summary>
-    private const int ReportedImageSourceLimit = 2048;
-
     private readonly ServerHostFixture _fixture;
 
     public ServerCaptureTests(ServerHostFixture fixture)
@@ -53,11 +50,11 @@ public sealed class ServerCaptureTests
         var state = await StoryState.WaitForAsync(page, "state", StoryState.IsFinished, "the capture with an undecodable image to finish");
 
         // Assert
-        // The failed image arrives as a data URL of its 40 KB of bytes. Sent whole, that one event
-        // disconnects the circuit before the capture can report back.
+        // The image is 40 KB of text. Reporting those bytes would disconnect the circuit before the
+        // capture can report back, so the event has to carry the URL.
         Assert.True(StoryState.Bool(state, "hasCaptured"), $"Expected the capture to succeed. State: {state}{Environment.NewLine}{_fixture.ServerLog()}");
-        Assert.True(StoryState.Int(state, "failedImageCount") > 0, $"Expected the undecodable image to be reported. State: {state}");
-        Assert.InRange(StoryState.Int(state, "longestFailedImageLength"), 1, ReportedImageSourceLimit);
+        Assert.Equal(1, StoryState.Int(state, "failedImageCount"));
+        Assert.EndsWith("/img/not-an-image.png", state.GetProperty("failedImage").GetString());
         _fixture.AssertNoJsErrors();
     }
 }

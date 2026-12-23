@@ -15,7 +15,7 @@ Blazor wrapper for [html-to-image](https://github.com/bubkoo/html-to-image): cap
 
 The html-to-image build is **vendored and pinned** inside the package and injected by a Blazor JS initializer, so there is no npm step, no CDN, and no `<script>` tag to add. That matters beyond convenience: a CDN reference breaks a MAUI or hybrid app offline, lets a shipped store build change behaviour without a release, and counts as downloading executable code at runtime under App Store guideline 2.5.2.
 
-**[Live storybook](https://kebechet.github.io/Blazor.HtmlToImage/)** - interactive stories for every feature.
+**[Live storybook](https://kebechet.github.io/Blazor.HtmlToImage/)** - interactive stories for the main features.
 
 ## Installation
 
@@ -74,15 +74,13 @@ In a MAUI `BlazorWebView` the stream does not avoid base64 entirely: the WebView
 
 ### Cancellation
 
-Every method takes a `CancellationToken`. Cancelling stops the caller waiting; it does not stop the browser, because html-to-image has no abort - a cancelled capture still runs to completion (or to `CaptureTimeoutMs`) in the page and its result is discarded.
+Every method takes a `CancellationToken`. Cancelling stops the caller waiting; it does not stop the browser. A cancelled capture still runs to completion (or to `CaptureTimeoutMs`) in the page and its result is discarded.
 
 ### Hosting models
 
 Blazor WebAssembly, Blazor Server (interactive server render mode) and Blazor Hybrid (MAUI `BlazorWebView`). The browser suite runs captures in a WebAssembly app and in a Server app pinned to SignalR's default 32 KB message limit; MAUI is verified on devices by hand.
 
 ### Excluding elements from the capture
-
-Upstream's `filter` is a JavaScript predicate, which cannot cross JS interop as a delegate without a round-trip per DOM node. It is modelled instead as two declarative options that the interop layer compiles into a single filter:
 
 ```csharp
 new HtmlToImageOptions
@@ -92,7 +90,7 @@ new HtmlToImageOptions
 }
 ```
 
-Excluding a node excludes its whole subtree, matching upstream semantics.
+Excluding a node excludes its whole subtree. A selector the browser cannot parse fails the capture.
 
 ### Repeated captures of the same subtree
 
@@ -110,117 +108,115 @@ foreach (var frame in frames)
 }
 ```
 
-### iOS/WebKit blank images and hangs - handled by default
+### Faster captures of elements with many nodes
 
-Two Safari/WebKit failure modes are mitigated in the interop layer:
+html-to-image copies every computed style of every node, and that takes most of a capture's time. When an element holds hundreds of similar nodes, such as the shapes of an SVG figure, name the few properties they use:
 
-- **Blank large images.** WebKit rasterises the capture's intermediate SVG before large embedded
-  images have finished decoding, so on iOS the first capture of an image-heavy subtree comes back
-  with those images blank - and a plain retry is not enough, because a single re-capture can stay
-  blank too. Measured on a real iPhone: repeated captures converge on the complete image by the
-  second or third attempt, while pre-decoding the embedded images does not help (WebKit's SVG-image
-  loader does not share the page's decode cache). Captures therefore repeat until two consecutive
-  results are identical, capped by `StabilizeAttempts` (default 3 in WebKit, set 1 to opt out).
-- **Captures that never return.** Safari rejects `HTMLImageElement.decode()` under memory pressure
-  even for successfully loaded images, and upstream's `createImage` has no rejection path - the
-  capture promise then never settles. Every capture **attempt** is bounded by `CaptureTimeoutMs`
-  (default 30000): an attempt that hangs fails the capture with a descriptive error instead of
-  hanging forever. The bound is per attempt, not per capture - a capture whose attempts each finish
-  just inside it can take up to `StabilizeAttempts` x `CaptureTimeoutMs` (90 s with 3 attempts).
+```csharp
+new HtmlToImageOptions
+{
+    StylePropertiesBySelector = new()
+    {
+        ["svg path"] = ["fill", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin"],
+    },
+}
+```
 
-A stabilised capture costs at least one extra attempt (~2x a single capture), so the other engines take
-one capture by default. They stabilise too, with 3 attempts, only while an image in the element or a web
-font of the page is still loading: a capture copies the sizes of its moment, and until then an image
-without fixed dimensions is collapsed and text is measured in its fallback font. An element with a video
-poster always counts as loading, because the browser does not tell when a poster has arrived. A
-`StabilizeAttempts` you set applies to every engine.
+A node matched by several selectors keeps the properties of all of them, and one matched by none keeps every style. On a poster with 372 SVG paths this took a capture from 2.3 to 1.2 s on a Samsung A53 and from 1.4 to 0.7 s on an iPhone 11.
 
-Stabilising is not waiting: 2 identical captures end it, even if a slow font arrives later, and
-`ToSvgAsync` never stabilises. When you capture an element right after rendering it, give its images
-fixed dimensions, or wait for them and for `document.fonts.ready` first.
+⚠️ A property that is needed but not named is lost without an error. Compare the picture with one captured without the option.
 
-Where captures are stabilised, subtrees with genuinely dynamic content (a running clock, an animation)
-never produce two identical captures; they take `StabilizeAttempts` captures and return the last one. Set
-`StabilizeAttempts = 1` for those.
+⚠️ With this option or `IncludeStyleProperties`, html-to-image does not move a captured element that is itself positioned back to the corner of the picture: one with `position: fixed; bottom: 0` gives a blank picture. Add `Style = new() { ["position"] = "static" }` for such an element.
 
-Both mitigations are also proposed upstream: the never-settling capture as
-https://github.com/bubkoo/html-to-image/pull/589 and the stabilisation loop as an opt-in
-`stabilizationAttempts` option in https://github.com/bubkoo/html-to-image/pull/591. Once a vendored
-release contains 589, the timeout stays as a plain safety bound; once it contains 591, the interop's
-`captureStable` loop can be replaced by forwarding `StabilizeAttempts` to upstream's option.
+### A capture is a snapshot of the moment you call it
 
-## Patched html-to-image
+The element is copied once, and the picture is drawn from that copy. What arrives later is missing: an image or a style sheet that is still loading, a font, the end of an entry animation. When you capture an element right after rendering it, wait for those first. `WaitForFonts = true` waits for the fonts.
 
-The vendored `html-to-image.js` is the official 1.11.13 build plus one change: the fix proposed in [html-to-image pull request 602](https://github.com/bubkoo/html-to-image/pull/602) for [html-to-image issue 601](https://github.com/bubkoo/html-to-image/issues/601), carried until an html-to-image release includes it. A banner comment on the bundle's first line marks it.
+The page keeps working while a large element is being copied, so a change in the middle of it can end up half in the picture. `CloneTimeSliceMs = 0` copies the element in one go, and blocks the page for that long.
 
-**What it changes.** A response that sends its `Content-Type` header twice reaches `fetch()` as one comma-joined value, such as `image/png, image/png`. html-to-image 1.11.13 split the resulting data URL on its first comma, so it embedded ` image/png;base64` instead of the image data, the image failed to load and the capture rejected with a bare `[object Event]`. The patched bundle keeps the first media type. Responses with a single `Content-Type` are unaffected.
+`CaptureTimeoutMs` (default 30000, 0 for no limit) ends a capture that would otherwise wait forever, for example for an image request that never answers. It applies to copying the element and to drawing the picture separately.
 
-**Where it matters.** .NET MAUI's BlazorWebView on Android sends `Content-Type` twice for every static file it serves to the WebView, so on Android any capture containing one of the app's own images failed. Only Chromium engines (desktop Chrome, Android WebView) keep the comma-joined value; WebKit parses it to a single media type, so iOS and Safari were never affected.
+`StabilizationAttempts` draws the picture several times from the same copy and returns the last drawing. In WebKit, so in Safari and in every iOS app, it defaults to 3, because a large CSS background image is missing from the first drawing there. Set it to 1 to save that time when the element has no such background. An `<img>` does not have this problem, so prefer one for a picture that must not be missing.
 
-The patch is removed once an html-to-image release contains the fix. Until then, `VendoredBundleTests` fails if a bundle upgrade drops it, and `PatchedLibraryTests` captures an image served that way in a real browser.
+### Images that cannot be loaded
 
-## Coverage vs. html-to-image 1.11.13
+By default an `<img>` or an SVG `<image>` that cannot be loaded fails the capture, with an error that names the image and the reason. So does the poster of a `<video>`. Two options change that:
 
-**Complete.** Every upstream entry point is reachable, and so is every option those entry points read.
+| Option | What happens |
+|---|---|
+| `ShouldLeaveBrokenImagesBlank = true` | The capture completes and the image's place stays blank. An image that was downloaded but cannot be decoded makes the package capture the element a second time, and images chosen through `srcset` or `<picture>` can be wrong or blank in that capture. A video poster that cannot be decoded still fails it |
+| `ImagePlaceholder = "data:..."` | An image that cannot be downloaded is replaced by this one. An image that was downloaded but cannot be decoded still fails the capture |
 
-| Axis | html-to-image | This package |
-|---|---:|---:|
-| Entry points | 7 | 7 |
-| Options | 20 | 19 |
+A CSS background image never fails the capture. When it cannot be loaded, it is left out.
 
-**Entry points:** `toPng`, `toJpeg`, `toSvg`, `toPixelData`, `getFontEmbedCSS` and `toCanvas` map to `ToPngAsync`, `ToJpegAsync`, `ToSvgAsync`, `ToPixelDataAsync`, `GetFontEmbedCssAsync` and `ToCanvasAsync`. `toBlob`'s role is served by `ToPngBytesAsync` / `ToJpegBytesAsync`, which route through `toCanvas` to work around an upstream bug, and `ToPixelDataAsync` routes through `toCanvas` too - see the deviation notes below.
+The `ImageLoadFailed` event reports the URLs of images that cannot be loaded. It only reports; subscribing does not change whether the capture fails. Two kinds of image are not reported: those after an image that has failed the capture, and CSS background images that were downloaded but cannot be decoded.
 
-**Options:** 19 of 20. `type` is left out because only upstream's `toBlob` reads it, and this wrapper never calls `toBlob` (see the deviation below) - the method you call decides the format. `Serialize_EveryMember_IsReadByTheInteropOrByUpstream` keeps an option that nothing reads from coming back.
+## Upgrading from 1.11.13.x
 
-Three options are reshaped because their upstream form is a JavaScript value that cannot cross interop as data:
+2.3.3 bundles html-to-image 2, a rewrite of the library. What breaks or behaves differently:
 
-| Upstream | Here | Why |
-|---|---|---|
-| `filter` | `ExcludeCssClasses`, `ExcludeSelector` | A JS predicate would need an interop round-trip per DOM node; these compile into one filter function |
-| `onImageErrorHandler` | `ImageLoadFailed` event | A JS callback cannot be an option value; wired through a `DotNetObjectReference` only while subscribed |
-| `fetchRequestInit` | `FetchRequestInit` class | Models the data-carrying members; `signal`, `body` and `window` are live JS objects with no data form |
+- **`StabilizeAttempts` is gone.** Captures no longer repeat until two of them match, so a capture shows only what was there when you called it. Wait for images, style sheets and animations first. `StabilizationAttempts` is a different option: it redraws the same copy of the element.
+- **Subscribing to `ImageLoadFailed` no longer makes the capture succeed.** Set `ShouldLeaveBrokenImagesBlank = true` to keep that behaviour.
+- **`ImageLoadFailed` reports the image's URL**, also when `ImagePlaceholder` replaces the image. For a data URL it reports only the media type part.
+- **URLs that differ only in their query string are different images now.** Set `IncludeQueryParams = false` to treat them as one.
+- **Elements with hundreds of nodes are copied more slowly**, because every style of every node is copied. SVG figures are affected most; see [Faster captures](#faster-captures-of-elements-with-many-nodes).
+- **The page can change while an element is being copied.** Set `CloneTimeSliceMs = 0` to rule that out.
+- **A scrolled element is captured at its scroll position**, no longer from its top.
+- **`CaptureTimeoutMs = 0` removes the time limit** and a negative value fails the capture. Both meant 30 seconds.
+- **A capture without a size fails** instead of returning an empty picture: a hidden element, `Width = 0` or `CanvasWidth = 0`.
+- **`Quality = 0` is the lowest JPEG quality.** It was treated as 1.
+- **The download grows** from about 7 to 105 KB gzipped.
 
-⚠️ **`ImageLoadFailed` and `ImagePlaceholder` are alternatives, not complements.** Upstream resolves a failed URL to the placeholder *before* assigning it to the cloned image, so with a placeholder set the clone loads successfully and the error never fires. Pick reporting or papering over. Pinned by `ImageLoadFailed_ReportsAnImageThatCouldNotResolve`.
+## Coverage vs. html-to-image 2.3.3
 
-Coverage is measured against html-to-image's published type definitions - `lib/index.d.ts` for entry points, `lib/types.d.ts` for the `Options` interface - excluding underscore-prefixed internals. Re-checked on every upstream version bump.
+Every upstream function that captures an element is reachable, and so is every option that can be expressed as data.
 
-### Three deliberate deviations from upstream
+**Entry points:** `toPng`, `toJpeg`, `toSvg`, `toCanvas` and `getFontEmbedCSS` map to `ToPngAsync`, `ToJpegAsync`, `ToSvgAsync`, `ToCanvasAsync` and `GetFontEmbedCssAsync`. `ToPixelDataAsync` returns the width and height with the bytes, so it calls `toImageData` rather than `toPixelData`. `toBlob`'s role is served by `ToPngBytesAsync` and `ToJpegBytesAsync` - see the deviation below. `createRenderer`, which shares resources and plugins between captures, is not exposed.
 
-⚠️ **`ToPixelDataAsync` does not call upstream's `toPixelData`, and returns `PixelData` rather than bare bytes.**
+**Options:** 22 of 34 are passed on as they are, under upstream's names except for `timeout`, which is `CaptureTimeoutMs` here. 4 more are JavaScript functions or have a form that is easier to use from .NET, so they are reshaped:
 
-Upstream's `toPixelData` reads `getImageData` at the element's CSS size from a canvas that is `pixelRatio` times larger, so on any high-density screen - or with `PixelRatio` or `CanvasWidth` set - it returns only the top-left corner, with no width to tell the rows apart. This wrapper reads the whole canvas and returns its `Width`, `Height` and `Bytes` (`Width * Height * 4`, RGBA, row by row). Pinned by `Capture_PixelDataAtPixelRatioTwo_CoversTheWholeCanvas`.
+| Upstream | Here |
+|---|---|
+| `exclude` | `ExcludeCssClasses`, `ExcludeSelector` |
+| `stylePropertiesForNode` | `StylePropertiesBySelector` |
+| `onImageErrorHandler` | `ShouldLeaveBrokenImagesBlank` |
+| `onEvent` | `ImageLoadFailed` event, for failed images. Wired only while something is subscribed |
 
-⚠️ **`ToJpegBytesAsync` does not call upstream's `toBlob`.**
+`FetchRequestInit` models the members that carry data; `signal`, `body` and `window` are live JavaScript objects.
 
-Upstream's `toBlob` forwards its options to `toCanvas` but then calls its own internal `canvasToBlob(canvas)` with **no options at all**, so `type` and `quality` are silently dropped - asking it for a JPEG returns a PNG at quality 1. This wrapper calls `toCanvas` and does the canvas-to-blob step itself, which is what makes `ToJpegBytesAsync` return real JPEG bytes and `Quality` take effect. Pinned by the `Capture_JpegStory_ReturnsBytesWithAJpegSignature` browser test.
+The other 8 are left out: `filter`, `stylesheetFilter`, `onClone`, `onCloneNode`, `resources` and `plugins` are JavaScript functions or objects with no data form, `signal` is a live object, and `type` is read only by `toBlob`, which this package never calls. `Serialize_EveryMember_IsReadByTheInteropOrByUpstream` keeps an option that nothing reads from being added.
 
-Upstreamed as https://github.com/bubkoo/html-to-image/pull/590. Keep the manual canvas-to-blob step even once that ships in a vendored release: upstream's `canvasToBlob` calls `canvas.toBlob`, which the next deviation avoids.
+Coverage is measured against html-to-image's published type definitions, `lib/types.d.ts`, and re-checked on every upstream version bump.
 
-⚠️ **`ToPngBytesAsync` and `ToJpegBytesAsync` never call `canvas.toBlob`.**
+### Deliberate deviations from upstream
 
-They encode the canvas with `toDataURL` and decode the data URL into a `Blob`. In the Android WebView, and so in every .NET MAUI app on Android, `canvas.toBlob` took 4.2 s to encode a 1812 x 2764 PNG that `toDataURL` encoded in 0.1 s, to the same bytes (Pixel 6, WebView 159). Pinned by the `Capture_PngBytesWhileCanvasToBlobNeverCallsBack_StillReturnsThePng` browser test.
+⚠️ **`ToPngBytesAsync` and `ToJpegBytesAsync` never call `canvas.toBlob`,** which is what upstream's `toBlob` uses.
 
-## Captures stall in hidden tabs - by upstream design
+They take the data URL and decode it into a `Blob`. In the Android WebView, and so in every .NET MAUI app on Android, `canvas.toBlob` took 4.2 s to encode a 1812 x 2764 PNG that `toDataURL` encoded in 0.1 s, to the same bytes (Pixel 6, WebView 159). Pinned by the `Capture_PngBytesWhileCanvasToBlobNeverCallsBack_StillReturnsThePng` browser test. `JpegDpi` is the exception: upstream writes the density through `canvas.toBlob`.
 
-⚠️ **A capture started while the tab is hidden or fully occluded makes no progress until the tab renders a frame again.** If the tab becomes visible within `CaptureTimeoutMs`, the capture then completes normally. If it stays hidden longer, the attempt fails with the timeout error - the same applies to a MAUI app sent to the background mid-capture.
+⚠️ **`StabilizationAttempts` defaults to 3 in WebKit.** Upstream draws once on iOS, and every tested CSS background image, 600 x 600 px and larger, was missing from the picture on an iPhone 11 (iOS 26.2). With 2 and with 3 drawings none was missing in 36 captures each, but on a page with 5 images of 1200 x 1200 px it was still missing in 2 of 3 runs. Pinned by the `Capture_LargeBackgroundImage_IsDrawn` browser test.
 
-This is upstream's own resolution path, not wrapper behaviour: html-to-image's `createImage` resolves every capture inside `img.decode().then(() => requestAnimationFrame(resolve))`, and browsers do not fire `requestAnimationFrame` for hidden documents. Timers still fire there (throttled), which is why the timeout does. The normal case - capturing in response to a user action in a visible tab - never sees this. It matters only if a capture races a tab switch, or if you drive the page from automation that keeps it backgrounded (CDP screenshots force a frame, which un-stalls it).
+## Captures stall in hidden tabs
+
+⚠️ **A capture started while the tab is hidden or fully occluded makes no progress until the tab is visible again.** If that happens within `CaptureTimeoutMs`, the capture then completes normally. If the tab stays hidden longer, the capture fails with the timeout error. The same applies to a MAUI app sent to the background during a capture.
+
+The browser causes this: html-to-image waits for `img.decode()`, and Chrome does not decode images for a hidden page. Timers still fire there, which is why the timeout does. A capture made in response to a user action in a visible tab never sees this. It matters only if a capture races a tab switch, or if you drive the page from automation that keeps it in the background.
 
 ## Vendored library provenance
 
 | | |
 |---|---|
-| Version | html-to-image 1.11.13, plus the patch in [Patched html-to-image](#patched-html-to-image) |
+| Version | html-to-image 2.3.3 |
 | File | `wwwroot/html-to-image.js` |
-| Source | npm tarball `html-to-image-1.11.13.tgz`, `package/dist/html-to-image.js` |
-| SHA-256 of the official file | `a90b42909d80964269ef6d5f3d1e4a5a7e2a4c263a5d2a76a9e7151901343262` |
-| SHA-256 of the shipped file | `2e57a1a1d562f677adb7469006b6a4b9d8f5bed4646c6b882ae0956e4d7e87a8` |
+| Source | npm tarball `html-to-image-2.3.3.tgz`, `package/dist/html-to-image.js` |
+| SHA-256 | `4aac730a01ff081321d4fd0e4281a846db20376ce2f6cf2c8e9c33658732122b` |
+| Size | 347 KB, 105 KB gzipped |
 
-The npm `dist` build is already minified - jsDelivr reports "skipped minification" for it - so it is vendored as is rather than re-minified. The official hash verifies byte-for-byte against the tarball; the shipped file differs from it only by the banner line and the patch.
+The file is shipped exactly as published, and `VendoredBundleTests` fails if it no longer matches the hash above.
 
 ## Versioning
 
-The first three parts of the version track the bundled html-to-image release - `1.11.13.x` bundles html-to-image 1.11.13 - and the fourth is this wrapper's own revision. That leaves no part to signal a breaking change, so ⚠️ **a revision can contain breaking changes to the wrapper's API**; each release's notes list them under "Breaking".
+The first three parts of the version track the bundled html-to-image release - `2.3.3` and `2.3.3.x` bundle html-to-image 2.3.3 - and the fourth is this wrapper's own revision. That leaves no part to signal a breaking change, so ⚠️ **a revision can contain breaking changes to the wrapper's API**; each release's notes list them under "Breaking".
 
 ## License
 

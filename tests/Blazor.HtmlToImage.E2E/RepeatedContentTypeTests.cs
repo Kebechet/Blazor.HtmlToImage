@@ -3,33 +3,29 @@ using Xunit;
 
 namespace Blazor.HtmlToImage.E2E;
 
-/// <summary>
-/// Behaviour that only exists because the vendored bundle carries a fix html-to-image has not
-/// released yet. See the README section "Patched html-to-image".
-/// </summary>
+/// <summary>Captures of images whose response repeats its Content-Type header.</summary>
 [Collection(DemoCollectionDefinition.Name)]
-public sealed class PatchedLibraryTests
+public sealed class RepeatedContentTypeTests
 {
     private const string FetchedImageGlob = "**/img/fetched-square.svg";
 
     private readonly DemoFixture _fixture;
 
-    public PatchedLibraryTests(DemoFixture fixture)
+    public RepeatedContentTypeTests(DemoFixture fixture)
     {
         _fixture = fixture;
     }
 
     /// <summary>
-    /// https://github.com/bubkoo/html-to-image/pull/602: .NET MAUI's BlazorWebView on Android sends
-    /// Content-Type twice for every static file, so html-to-image 1.11.13 embedded the app's own
-    /// images as <c>data:image/svg+xml;base64, image/svg+xml;base64</c> and every capture containing
-    /// one failed with a bare <c>[object Event]</c>.
+    /// .NET MAUI's BlazorWebView on Android sends Content-Type twice for every static file, so
+    /// html-to-image 1.11.13 embedded the app's own images as
+    /// <c>data:image/svg+xml;base64, image/svg+xml;base64</c> and every capture containing one failed:
+    /// https://github.com/bubkoo/html-to-image/issues/601.
     /// </summary>
     /// <remarks>
     /// Playwright keeps only the last of two headers with the same name, so the response carries the
     /// value fetch() reports for two Content-Type lines: both joined with a comma. Only Chromium keeps
-    /// that raw value as the blob type; WebKit parses it to one media type, so on WebKit this passes
-    /// without the patch too.
+    /// that raw value as the blob type; WebKit parses it to one media type.
     /// </remarks>
     [Fact]
     public async Task Capture_ImageServedWithARepeatedContentType_EmbedsTheImage()

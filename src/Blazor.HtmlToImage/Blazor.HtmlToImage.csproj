@@ -22,8 +22,32 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;html-to-image;screenshot;png;jpeg;svg;dom-to-image;canvas;share</PackageTags>
     <!-- First three parts track the bundled html-to-image release; the fourth is this wrapper's own revision. -->
-    <Version>1.11.13.6</Version>
-    <PackageReleaseNotes>Faster: outside WebKit a capture of a loaded element now renders once instead of at least twice, so ImageLoadFailed is raised once per broken image there. StabilizeAttempts still defaults to 3 in WebKit (Safari, every iOS browser, .NET MAUI on iOS and Mac Catalyst), which can leave large images blank in the first render, and in every engine while an image in the element or a web font is still loading. Set StabilizeAttempts = 3 to get the old behaviour everywhere.</PackageReleaseNotes>
+    <Version>2.3.3</Version>
+    <PackageReleaseNotes>Bundles html-to-image 2.3.3, the rewritten library, unmodified.
+
+Breaking:
+- StabilizeAttempts is gone. The element is copied once and the picture drawn from that copy, so wait for images, style sheets and animations before capturing. The new StabilizationAttempts redraws the same copy.
+- Subscribing to ImageLoadFailed no longer makes a capture with a broken image succeed. Set ShouldLeaveBrokenImagesBlank for that.
+- ImageLoadFailed reports the image's URL, also when ImagePlaceholder replaces the image.
+- URLs that differ only in their query string are different images. Set IncludeQueryParams to false to treat them as one.
+- Elements with hundreds of nodes, SVG figures most of all, are copied more slowly unless StylePropertiesBySelector names the styles they need.
+- The page can change while a large element is being copied. Set CloneTimeSliceMs to 0 to rule that out.
+- A scrolled element is captured at its scroll position, no longer from its top.
+- CaptureTimeoutMs = 0 removes the time limit and a negative value fails the capture. Both meant 30 seconds.
+- A capture without a size fails instead of returning an empty picture.
+- Quality = 0 is the lowest JPEG quality. It was treated as 1.
+- The download grows from about 7 to 105 KB gzipped.
+
+New:
+- StylePropertiesBySelector copies only the named styles of matching elements.
+- ShouldLeaveBrokenImagesBlank, WaitForFonts, JpegDpi and CloneTimeSliceMs.
+
+Fixed:
+- Large img elements no longer come back blank in Safari and on iOS.
+- An image that cannot be loaded fails the capture with an error that names it, instead of "[object Event]".
+- Text with control characters no longer fails the capture.
+- An element with an offset or a margin fills the picture instead of being shifted in it.
+- SVG shapes coloured by a CSS class are no longer black.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

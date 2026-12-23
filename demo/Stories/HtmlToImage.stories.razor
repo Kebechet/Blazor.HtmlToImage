@@ -30,10 +30,8 @@
 
     <Story Name="Excluding elements">
         <Description>
-            Upstream's <code>filter</code> is a JavaScript predicate, which cannot cross JS interop as a
-            delegate without a round-trip per DOM node. It is modelled instead as
-            <code>ExcludeCssClasses</code> and <code>ExcludeSelector</code>, which the interop layer
-            compiles into a single filter function. Excluding a node excludes its whole subtree.
+            <code>ExcludeCssClasses</code> and <code>ExcludeSelector</code> leave elements out of the
+            picture. Excluding a node excludes its whole subtree.
         </Description>
         <Template>
             <CapturePlayground TestId="exclude"
@@ -114,22 +112,17 @@
 
     <Story Name="Broken images">
         <Description>
-            Upstream's <code>onImageErrorHandler</code> is a JavaScript callback, so it cannot be an
-            option value. It is surfaced as the <code>ImageLoadFailed</code> event instead, wired only
-            while something is subscribed - an unsubscribed capture passes no
-            <code>DotNetObjectReference</code> and pays no interop cost.
-            <br /><br />
-            <strong>This event and <code>ImagePlaceholder</code> are alternatives, not
-            complements.</strong> Upstream resolves a failed URL to the placeholder <em>before</em>
-            assigning it to the cloned image, so with a placeholder set the clone loads successfully
-            and the error never fires. Choose reporting or papering over, not both.
+            An image that cannot be loaded fails the capture, with an error that names it.
+            <code>ShouldLeaveBrokenImagesBlank</code> completes the capture without the image instead,
+            and <code>ImagePlaceholder</code> shows another picture in place of one that cannot be
+            downloaded. The <code>ImageLoadFailed</code> event reports the image in all 3 cases.
         </Description>
         <Template>
             <CapturePlayground TestId="broken"
                                Kind="CapturePlayground.CaptureKind.Png"
                                ShowBrokenImage="true"
-                               Options="_placeholderOptions"
-                               Hint="The ImageLoadFailed event reports every image that fails to load during a capture (upstream's onImageErrorHandler, reshaped). The poster contains a deliberately unresolvable image - the panel counts what the event delivered, and the capture still completes." />
+                               Options="_brokenImageOptions"
+                               Hint="The ImageLoadFailed event reports an image that fails to load during a capture. The poster contains a deliberately unresolvable image - the panel counts what the event delivered, and the capture still completes, because this story sets ShouldLeaveBrokenImagesBlank." />
         </Template>
     </Story>
 
@@ -166,31 +159,30 @@
         <Description>
             <code>SkipFonts</code> avoids downloading and embedding web fonts entirely - much faster
             when the capture uses none. <code>PreferredFontFormat</code> narrows the embed to one
-            format. <code>CacheBust</code> and <code>IncludeQueryParams</code> control how resource
-            URLs are keyed, which is what to reach for when a capture keeps picking up a stale image.
+            format. <code>CacheBust</code> bypasses the browser's cache, which is what to reach for when a
+            capture keeps picking up a stale image. <code>IncludeQueryParams = false</code> loads URLs that
+            differ only in their query string once.
         </Description>
         <Template>
             <CapturePlayground TestId="fonts"
                                Kind="CapturePlayground.CaptureKind.Png"
                                ShouldProbeFontCss="true"
                                Options="_fontOptions"
-                               Hint="SkipFonts avoids downloading and embedding web fonts entirely; PreferredFontFormat narrows the embed to one format; CacheBust and IncludeQueryParams control how resource URLs are cached. The story also calls GetFontEmbedCssAsync first and reports the CSS length in the panel - 0 is correct here, since the demo uses no web fonts." />
+                               Hint="SkipFonts avoids downloading and embedding web fonts entirely; PreferredFontFormat narrows the embed to one format; CacheBust bypasses the browser's cache; IncludeQueryParams = false loads URLs that differ only in their query string once. The story also calls GetFontEmbedCssAsync first and reports the CSS length in the panel - 0 is correct here, since the demo uses no web fonts." />
         </Template>
     </Story>
 
     <Story Name="Capture timeout">
         <Description>
-            <code>CaptureTimeoutMs</code> bounds every capture attempt. html-to-image has captures that
-            never settle on their own - an image request that never answers, or Safari rejecting
-            <code>decode()</code> under memory pressure - and the bound turns those into an error
-            the caller can see instead of a Task that never completes.
+            <code>CaptureTimeoutMs</code> ends a capture that would otherwise wait forever, for example
+            for an image request that never answers, with an error the caller can see.
         </Description>
         <Template>
             <CapturePlayground TestId="timeout"
                                Kind="CapturePlayground.CaptureKind.Png"
                                Options="_timeoutOptions"
                                ShowHangingImage="true"
-                               Hint="CaptureTimeoutMs (here 1500 ms) bounds each capture attempt. The browser test holds the poster's image request open, so the capture can only end through the timeout - the panel then reports its error instead of hanging." />
+                               Hint="CaptureTimeoutMs is 1500 ms here. The browser test holds the poster's image request open, so the capture can only end through the timeout - the panel then reports its error instead of hanging." />
         </Template>
     </Story>
 
@@ -235,7 +227,6 @@
     private readonly HtmlToImageOptions _timeoutOptions = new()
     {
         CaptureTimeoutMs = 1500,
-        StabilizeAttempts = 1,
         PixelRatio = 1,
     };
 
@@ -268,12 +259,10 @@
         BackgroundColor = "#101418",
         PixelRatio = 1,
     };
-    private readonly HtmlToImageOptions _placeholderOptions = new()
+    private readonly HtmlToImageOptions _brokenImageOptions = new()
     {
-        // Deliberately NO ImagePlaceholder. Upstream resolves a failed URL to the placeholder
-        // BEFORE assigning it to the cloned image, so the clone loads successfully and onerror -
-        // and therefore ImageLoadFailed - never fires. The two options are alternatives, not
-        // complements: a placeholder papers over the failure instead of reporting it.
+        // Without it the broken image fails the capture.
+        ShouldLeaveBrokenImagesBlank = true,
         PixelRatio = 1,
     };
 
@@ -309,7 +298,7 @@
         SkipFonts = true,
         PreferredFontFormat = "woff2",
         CacheBust = true,
-        IncludeQueryParams = true,
+        IncludeQueryParams = false,
         SkipAutoScale = true,
         PixelRatio = 1,
     };

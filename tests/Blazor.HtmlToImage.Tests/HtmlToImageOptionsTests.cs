@@ -13,7 +13,7 @@ public class HtmlToImageOptionsTests
 {
     /// <summary>
     /// Every option html-to-image reads in the entry points this wrapper calls - toPng, toJpeg, toSvg,
-    /// toCanvas, toPixelData, getFontEmbedCSS - plus the members html-to-image-interop.js consumes
+    /// toCanvas, toImageData, getFontEmbedCSS - plus the members html-to-image-interop.js consumes
     /// itself. Upstream's <c>type</c> is absent on purpose: only its <c>toBlob</c> reads it, and the
     /// wrapper never calls <c>toBlob</c>.
     /// </summary>
@@ -22,7 +22,8 @@ public class HtmlToImageOptionsTests
         "width", "height", "backgroundColor", "canvasWidth", "canvasHeight", "style",
         "includeStyleProperties", "quality", "cacheBust", "includeQueryParams", "imagePlaceholder",
         "pixelRatio", "skipFonts", "preferredFontFormat", "fontEmbedCSS", "skipAutoScale",
-        "fetchRequestInit", "excludeCssClasses", "excludeSelector", "stabilizeAttempts", "captureTimeoutMs",
+        "fetchRequestInit", "jpegDpi", "waitForFonts", "stabilizationAttempts", "timeout", "cloneTimeSliceMs",
+        "excludeCssClasses", "excludeSelector", "stylePropertiesBySelector", "shouldLeaveBrokenImagesBlank",
     ];
 
     [Fact]
@@ -59,7 +60,12 @@ public class HtmlToImageOptionsTests
             SkipFonts = false,
             PreferredFontFormat = "woff2",
             FontEmbedCss = ".a{}",
-            IncludeStyleProperties = ["color"]
+            IncludeStyleProperties = ["color"],
+            JpegDpi = 300,
+            WaitForFonts = true,
+            StabilizationAttempts = 2,
+            CaptureTimeoutMs = 1000,
+            CloneTimeSliceMs = 0
         };
 
         // Act
@@ -78,6 +84,11 @@ public class HtmlToImageOptionsTests
         // Upstream spells this one with a capitalised acronym; camelCase would be silently ignored.
         json.ShouldContain("\"fontEmbedCSS\"");
         json.ShouldContain("\"includeStyleProperties\"");
+        json.ShouldContain("\"jpegDpi\"");
+        json.ShouldContain("\"waitForFonts\"");
+        json.ShouldContain("\"stabilizationAttempts\"");
+        json.ShouldContain("\"timeout\"");
+        json.ShouldContain("\"cloneTimeSliceMs\"");
     }
 
     [Fact]
@@ -100,26 +111,6 @@ public class HtmlToImageOptionsTests
     }
 
     [Fact]
-    public void Serialize_StabilisationMembers_AreCarriedForTheInteropLayer()
-    {
-        // Arrange
-        var options = new HtmlToImageOptions
-        {
-            StabilizeAttempts = 3,
-            CaptureTimeoutMs = 30000
-        };
-
-        // Act
-        var json = JsonSerializer.Serialize(options);
-
-        // Assert
-        // Consumed by captureSettings() in html-to-image-interop.js and stripped there before the
-        // options reach html-to-image - like the exclude members, these are wrapper-only.
-        json.ShouldContain("\"stabilizeAttempts\"");
-        json.ShouldContain("\"captureTimeoutMs\"");
-    }
-
-    [Fact]
     public void Serialize_MaxResultBytes_StaysOnTheDotNetSide()
     {
         // Arrange
@@ -134,13 +125,15 @@ public class HtmlToImageOptionsTests
     }
 
     [Fact]
-    public void Serialize_ExcludeMembers_AreCarriedForTheInteropFilter()
+    public void Serialize_WrapperOnlyMembers_AreCarriedForTheInterop()
     {
         // Arrange
         var options = new HtmlToImageOptions
         {
             ExcludeCssClasses = ["screenshot-ignore"],
-            ExcludeSelector = "[data-private]"
+            ExcludeSelector = "[data-private]",
+            StylePropertiesBySelector = new() { ["svg path"] = ["fill"] },
+            ShouldLeaveBrokenImagesBlank = true
         };
 
         // Act
@@ -149,5 +142,7 @@ public class HtmlToImageOptionsTests
         // Assert
         json.ShouldContain("\"excludeCssClasses\"");
         json.ShouldContain("\"excludeSelector\"");
+        json.ShouldContain("\"stylePropertiesBySelector\":{\"svg path\":[\"fill\"]}");
+        json.ShouldContain("\"shouldLeaveBrokenImagesBlank\"");
     }
 }

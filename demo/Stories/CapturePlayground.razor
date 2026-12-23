@@ -17,8 +17,7 @@
         </div>
         @if (ShowBrokenImage)
         {
-            @* Deliberately unresolvable. html-to-image reports it through onImageErrorHandler, and
-               ImagePlaceholder decides whether the output shows a gap or the placeholder art. *@
+            @* Deliberately unresolvable, so the ImageLoadFailed event has something to report. *@
             <img src="does-not-exist-anywhere.png" alt="" width="40" height="40" />
         }
         @if (ShowFetchedImage)
@@ -126,8 +125,6 @@
 
     protected override void OnInitialized()
     {
-        // Subscribing is what makes the wrapper wire onImageErrorHandler at all - without a
-        // subscriber it passes no DotNetObjectReference and the capture pays no interop cost.
         _htmlToImage.ImageLoadFailed += OnImageLoadFailed;
     }
 

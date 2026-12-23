@@ -32,109 +32,6 @@ async function getLibrary() {
 	return library;
 }
 
-// Safari and every WKWebView - all iOS browsers, MAUI on iOS and Mac Catalyst - report this vendor.
-const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
-const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
-
-/**
- * Attempts when the caller sets none. A second render is only worth its cost where the first one can be
- * wrong: in WebKit, which rasterises before large embedded images have decoded, and in any engine while
- * the element is still loading. A render copies the sizes of its moment, when an image without fixed
- * dimensions is still collapsed and text is still measured in its fallback font; by the time it ends,
- * both have usually arrived.
- */
-function defaultStabilizeAttempts(node) {
-	return IS_WEBKIT || isStillLoading(node) ? 3 : 1;
-}
-
-function isStillLoading(node) {
-	if (hasLoadingImage(node)) {
-		return true;
-	}
-
-	// A web font starts loading only once layout needs it, and an element added just now has had no layout.
-	node.getBoundingClientRect();
-	return document.fonts.status === 'loading';
-}
-
-/**
- * Looks into open shadow roots too, because html-to-image captures them. A video poster always counts as
- * loading: the browser does not tell whether it has arrived.
- */
-function hasLoadingImage(element) {
-	if ((element.localName === 'img' && !element.complete) || (element.localName === 'video' && element.poster)) {
-		return true;
-	}
-
-	return [...element.children, ...(element.shadowRoot?.children ?? [])].some(hasLoadingImage);
-}
-
-/**
- * Wrapper-level settings that must never reach html-to-image as options.
- */
-function captureSettings(options, node) {
-	const stabilizeAttempts = options?.stabilizeAttempts;
-	const captureTimeoutMs = options?.captureTimeoutMs;
-	// The C# options are int?, so non-finite values cannot arrive via the typed API - the
-	// isFinite guards only protect direct JS callers of this module (Infinity would make the
-	// stabilisation loop unbounded, and setTimeout coerces it to an immediate 0 ms timeout).
-	return {
-		stabilizeAttempts: Number.isFinite(stabilizeAttempts) && stabilizeAttempts >= 1 ? Math.floor(stabilizeAttempts) : defaultStabilizeAttempts(node),
-		captureTimeoutMs: Number.isFinite(captureTimeoutMs) && captureTimeoutMs > 0 ? Math.floor(captureTimeoutMs) : DEFAULT_CAPTURE_TIMEOUT_MS,
-	};
-}
-
-/**
- * Upstream's createImage never settles when HTMLImageElement.decode() rejects (Safari does that
- * under memory pressure), so an unbounded await here would hang the capture forever. The bound
- * turns the hang into an error the caller can see.
- * Upstreamed as https://github.com/bubkoo/html-to-image/pull/589; once a vendored release contains
- * it, this remains as a plain safety bound rather than a bug workaround.
- */
-function withCaptureTimeout(promise, timeoutMs, label) {
-	return Promise.race([
-		promise,
-		new Promise((_, reject) => setTimeout(
-			() => reject(new Error(`html-to-image ${label} did not complete within ${timeoutMs} ms. ` +
-				'Large captures can legitimately take longer - raise CaptureTimeoutMs if so.')),
-			timeoutMs)),
-	]);
-}
-
-/**
- * Captures until two consecutive results are identical (WebKit rasterises before large embedded
- * images have decoded, so the first capture of an image-heavy subtree comes back with them blank).
- * `toComparable` reduces a result to a cheaply comparable string; the final RESULT is returned,
- * not the comparable.
- * Upstreamed as https://github.com/bubkoo/html-to-image/pull/591 (opt-in `stabilizationAttempts`);
- * once a vendored release contains it, this loop can be dropped in favour of forwarding
- * `stabilizeAttempts` to that upstream option.
- */
-async function captureStable(runCapture, toComparable, settings, label) {
-	let previousComparable = null;
-	let result = null;
-	for (let attempt = 1; attempt <= settings.stabilizeAttempts; attempt++) {
-		result = await withCaptureTimeout(runCapture(), settings.captureTimeoutMs, label);
-		if (settings.stabilizeAttempts === 1) {
-			return result;
-		}
-		let comparable;
-		try {
-			comparable = toComparable(result);
-		} catch {
-			// A tainted canvas throws on toDataURL()/getImageData(); comparison is impossible,
-			// so degrade to single-capture behaviour instead of failing a capture that a plain
-			// (unstabilised) call would have returned.
-			return result;
-		}
-		if (previousComparable !== null && comparable === previousComparable) {
-			return result;
-		}
-		previousComparable = comparable;
-	}
-	return result;
-}
-
 function resolveNode(target) {
 	if (typeof target !== 'string') {
 		return target;
@@ -148,48 +45,6 @@ function resolveNode(target) {
 	return node;
 }
 
-/**
- * Compiles ExcludeCssClasses / ExcludeSelector into upstream's `filter` predicate.
- * Returning false for a node also excludes its whole subtree, which is what callers expect from
- * "hide this from the screenshot".
- */
-function buildFilter(excludeCssClasses, excludeSelector) {
-	const hasClasses = Array.isArray(excludeCssClasses) && excludeCssClasses.length > 0;
-	const hasSelector = typeof excludeSelector === 'string' && excludeSelector.length > 0;
-	if (!hasClasses && !hasSelector) {
-		return null;
-	}
-
-	return (node) => {
-		// html-to-image walks text nodes too, and those carry neither classList nor .matches.
-		if (!node || node.nodeType !== Node.ELEMENT_NODE) {
-			return true;
-		}
-
-		if (hasClasses && node.classList) {
-			for (const cssClass of excludeCssClasses) {
-				if (node.classList.contains(cssClass)) {
-					return false;
-				}
-			}
-		}
-
-		if (hasSelector && typeof node.matches === 'function' && node.matches(excludeSelector)) {
-			return false;
-		}
-
-		return true;
-	};
-}
-
-/**
- * ImageLoadFailed carries at most this much of the failed image's source. Upstream reports an image
- * whose bytes do not decode as a data URL of those bytes, routinely larger than the 32 KB message
- * that carries the event on Blazor Server - and an oversized message closes the circuit. The media
- * type and first bytes at the start are what identify the image.
- */
-const MAX_REPORTED_IMAGE_SOURCE_LENGTH = 2048;
-
 function withoutUnsetMembers(source) {
 	const result = {};
 	for (const [key, value] of Object.entries(source)) {
@@ -201,6 +56,37 @@ function withoutUnsetMembers(source) {
 }
 
 /**
+ * StylePropertiesBySelector as upstream's `stylePropertiesForNode`. A node matched by several selectors keeps the
+ * properties of all of them, one matched by none keeps what it would have kept without this option.
+ */
+function compileStyleProperties(stylePropertiesBySelector, includeStyleProperties) {
+	const rules = Object.entries(stylePropertiesBySelector);
+	return (node) => {
+		const matches = rules.filter(([selector]) => node.matches(selector));
+		return matches.length > 0 ? matches.flatMap(([, properties]) => properties) : includeStyleProperties;
+	};
+}
+
+const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
+
+/**
+ * WebKit finishes the first drawing of a large CSS background image before it has decoded the image, so the
+ * image is missing. Upstream draws again only in desktop Safari 27.2, which leaves out iOS and every WKWebView.
+ * 3 is what upstream uses there. It is not a guarantee: on a page short of memory the image can still be missing.
+ */
+const WEBKIT_STABILIZATION_ATTEMPTS = 3;
+
+const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+/**
+ * Upstream calls its image error handler with the copy of the failed image as `this`. Without a replacement
+ * Chrome draws its broken-image icon into the picture.
+ */
+function blankBrokenImage() {
+	this.setAttribute(this.localName === 'img' ? 'src' : 'href', TRANSPARENT_PIXEL);
+}
+
+/**
  * Blazor's interop serializer emits every unset nullable as JSON null. Passing those straight
  * through would override html-to-image's own defaults with null - so unset members are dropped
  * here rather than forwarded.
@@ -209,38 +95,78 @@ function withoutUnsetMembers(source) {
  * every resource request.
  */
 function buildOptions(options, errorListener) {
-	const result = {};
-	if (options) {
-		for (const [key, value] of Object.entries(options)) {
-			if (value === null || value === undefined) {
-				continue;
-			}
-			if (key === 'excludeCssClasses' || key === 'excludeSelector' || key === 'stabilizeAttempts' || key === 'captureTimeoutMs') {
-				continue;
-			}
-			result[key] = key === 'fetchRequestInit' ? withoutUnsetMembers(value) : value;
-		}
+	const { excludeCssClasses, excludeSelector, stylePropertiesBySelector, shouldLeaveBrokenImagesBlank, fetchRequestInit, ...result } =
+		withoutUnsetMembers(options ?? {});
 
-		const filter = buildFilter(options.excludeCssClasses, options.excludeSelector);
-		if (filter) {
-			result.filter = filter;
-		}
+	result.exclude = (excludeCssClasses ?? []).filter(Boolean).map(cssClass => `.${CSS.escape(cssClass)}`);
+	if (excludeSelector) {
+		result.exclude.push(excludeSelector);
 	}
-
-	// Upstream's onImageErrorHandler is a JS callback, so it cannot be an option value on the .NET
-	// side. It is wired here only when something is subscribed - an unsubscribed capture passes no
-	// reference and therefore pays no interop cost per failed image.
+	if (stylePropertiesBySelector) {
+		result.stylePropertiesForNode = compileStyleProperties(stylePropertiesBySelector, result.includeStyleProperties);
+	}
+	if (fetchRequestInit) {
+		result.fetchRequestInit = withoutUnsetMembers(fetchRequestInit);
+	}
+	if (shouldLeaveBrokenImagesBlank) {
+		result.imagePlaceholder ??= TRANSPARENT_PIXEL;
+	}
+	if (IS_WEBKIT) {
+		result.stabilizationAttempts ??= WEBKIT_STABILIZATION_ATTEMPTS;
+	}
+	// Wired only when something is subscribed, so an unsubscribed capture pays no interop cost.
 	if (errorListener) {
-		result.onImageErrorHandler = (event) => {
-			const imageSource = event?.target?.src ?? event?.currentTarget?.src ?? String(event ?? '');
-			errorListener.invokeMethodAsync('OnImageLoadFailed', imageSource.slice(0, MAX_REPORTED_IMAGE_SOURCE_LENGTH))
-				// Fire-and-forget: a scope torn down mid-capture disposes the reference, and that
-				// rejection must not surface as an unhandled one.
-				.catch(() => {});
+		const reportedImages = new Set();
+		result.onEvent = (event) => {
+			if (event.type === 'warning' && event.diagnostic.kind === 'image' && !reportedImages.has(event.diagnostic.resource)) {
+				reportedImages.add(event.diagnostic.resource);
+				errorListener.invokeMethodAsync('OnImageLoadFailed', event.diagnostic.resource)
+					// Fire-and-forget: a scope torn down mid-capture disposes the reference, and that
+					// rejection must not surface as an unhandled one.
+					.catch(() => {});
+			}
 		};
 	}
 
 	return result;
+}
+
+/**
+ * A transparent placeholder covers the images that cannot be downloaded. One that was downloaded but cannot be decoded
+ * needs upstream's image error handler, and with a handler upstream stops selecting srcset and picture
+ * sources. So the handler is used only in a second capture, once such an image has failed the first.
+ */
+async function captureNode(functionName, node, options, shouldLeaveBrokenImagesBlank) {
+	const library = await getLibrary();
+	try {
+		return await library[functionName](node, options);
+	} catch (error) {
+		if (!shouldLeaveBrokenImagesBlank || error?.diagnostic?.reason !== 'decode') {
+			throw error;
+		}
+		return await library[functionName](node, { ...options, onImageErrorHandler: blankBrokenImage });
+	}
+}
+
+/**
+ * Runs one of html-to-image's functions. Blazor passes only an error's message on to .NET, and upstream's messages
+ * name neither the image that failed nor the option that raises the time limit.
+ */
+async function runLibrary(functionName, target, options, errorListener) {
+	const node = resolveNode(target);
+	try {
+		return await captureNode(functionName, node, buildOptions(options, errorListener), options?.shouldLeaveBrokenImagesBlank);
+	} catch (error) {
+		const diagnostic = error?.diagnostic;
+		if (diagnostic) {
+			throw new Error(`${error.message}: ${diagnostic.resource} (${diagnostic.reason}${diagnostic.status ? ` ${diagnostic.status}` : ''})`);
+		}
+		if (error?.name === 'TimeoutError') {
+			throw new Error(`html-to-image ${functionName} did not complete in time. Large captures can legitimately take longer - ` +
+				'raise CaptureTimeoutMs if so.');
+		}
+		throw error;
+	}
 }
 
 /**
@@ -254,27 +180,14 @@ function asTextBlob(text) {
 	return new Blob(['﻿', text], { type: 'text/plain;charset=utf-8' });
 }
 
-export async function toDataUrl(target, format, options, errorListener) {
-	return asTextBlob(await captureDataUrl(target, format, options, errorListener));
+const DATA_URL_FUNCTIONS = { png: 'toPng', jpeg: 'toJpeg', svg: 'toSvg' };
+
+function captureDataUrl(target, format, options, errorListener) {
+	return runLibrary(DATA_URL_FUNCTIONS[format], target, options, errorListener);
 }
 
-async function captureDataUrl(target, format, options, errorListener) {
-	const library = await getLibrary();
-	const node = resolveNode(target);
-	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options, node);
-
-	switch (format) {
-		case 'png':
-			return await captureStable(() => library.toPng(node, resolvedOptions), dataUrl => dataUrl, settings, 'toPng');
-		case 'jpeg':
-			return await captureStable(() => library.toJpeg(node, resolvedOptions), dataUrl => dataUrl, settings, 'toJpeg');
-		case 'svg':
-			// toSvg serialises without rasterising, so there is nothing to stabilise - only bound it.
-			return await withCaptureTimeout(library.toSvg(node, resolvedOptions), settings.captureTimeoutMs, 'toSvg');
-		default:
-			throw new Error(`Unsupported data-url format "${format}".`);
-	}
+export async function toDataUrl(target, format, options, errorListener) {
+	return asTextBlob(await captureDataUrl(target, format, options, errorListener));
 }
 
 /**
@@ -282,22 +195,6 @@ async function captureDataUrl(target, format, options, errorListener) {
  * PixelData.FromInteropBytes on the .NET side.
  */
 const PIXEL_DATA_HEADER_BYTES = 8;
-
-function readPixels(canvas) {
-	return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-}
-
-/**
- * Full FNV-1a over the pixel buffer. Sampling would be faster but a hash over every byte cannot
- * miss a region-sized difference, and 13 MB of pixels hashes in tens of milliseconds.
- */
-function pixelDigest(pixels) {
-	let hash = 0x811c9dc5;
-	for (let i = 0; i < pixels.length; i++) {
-		hash = ((hash ^ pixels[i]) * 0x01000193) >>> 0;
-	}
-	return `${pixels.length}:${hash}`;
-}
 
 /**
  * Returns the raw Blob / ArrayBuffer, NOT a DotNet.createJSStreamReference(...) wrapper.
@@ -308,50 +205,30 @@ function pixelDigest(pixels) {
  * call dies with "Supplied value is not a typed array or blob."
  */
 export async function toStream(target, format, options, errorListener) {
-	const library = await getLibrary();
-	const node = resolveNode(target);
-	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options, node);
-
 	if (format === 'pixelData') {
-		// Deliberately NOT library.toPixelData: it reads getImageData at the element's CSS size from a
-		// canvas pixel-ratio times larger, so on any high-density screen it returns only the top-left
-		// corner - and no dimensions to interpret the bytes with.
-		const canvas = await captureStable(() => library.toCanvas(node, resolvedOptions), c => pixelDigest(readPixels(c)), settings, 'toPixelData');
-		const pixels = readPixels(canvas);
-		const result = new Uint8Array(PIXEL_DATA_HEADER_BYTES + pixels.length);
+		const imageData = await runLibrary('toImageData', target, options, errorListener);
+		const result = new Uint8Array(PIXEL_DATA_HEADER_BYTES + imageData.data.length);
 		const header = new DataView(result.buffer);
-		header.setUint32(0, canvas.width, true);
-		header.setUint32(4, canvas.height, true);
-		result.set(pixels, PIXEL_DATA_HEADER_BYTES);
+		header.setUint32(0, imageData.width, true);
+		header.setUint32(4, imageData.height, true);
+		result.set(imageData.data, PIXEL_DATA_HEADER_BYTES);
 		return result.buffer;
 	}
 
-	// Deliberately NOT library.toBlob. Upstream's toBlob forwards the options to toCanvas but then
-	// calls its internal canvasToBlob(canvas) with no options at all, so `type` and `quality` are
-	// silently dropped and every result is a PNG at quality 1 - asking it for a JPEG returns a PNG.
-	// Doing the canvas-to-blob step here is what makes ToJpegBytesAsync and Quality actually work.
-	// Even once https://github.com/bubkoo/html-to-image/pull/590 ships, keep this step: upstream's
-	// canvasToBlob calls canvas.toBlob, which encodeCanvas() below avoids.
-	const canvas = await captureStable(() => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
-	const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
-	const quality = typeof resolvedOptions.quality === 'number' ? resolvedOptions.quality : 1;
-
-	return encodeCanvas(canvas, mimeType, quality);
+	return decodeDataUrl(await captureDataUrl(target, format, options, errorListener));
 }
 
 /**
- * Encodes the canvas with toDataURL and decodes the data URL into a Blob - never canvas.toBlob.
+ * The bytes of an image come from its data URL, never from upstream's toBlob, which calls canvas.toBlob.
  * In the Android WebView canvas.toBlob took 4.2 s to encode a 1812 x 2764 PNG that toDataURL encoded
  * in 0.1 s, to the same bytes (Pixel 6, WebView 159) - 4.2 s of the 5.5 s a .NET MAUI app waited
  * for its share image.
  */
-function encodeCanvas(canvas, mimeType, quality) {
-	const dataUrl = canvas.toDataURL(mimeType, quality);
+function decodeDataUrl(dataUrl) {
 	const payloadStart = dataUrl.indexOf(',') + 1;
-	// A canvas with no pixels encodes to "data:," - there is no image to return.
+	// A canvas the browser cannot encode, for example one that is too large, gives "data:,".
 	if (payloadStart === dataUrl.length) {
-		throw new Error(`The browser produced no ${mimeType} image for the requested element.`);
+		throw new Error('The browser produced no image for the requested element.');
 	}
 
 	const binary = atob(dataUrl.slice(payloadStart));
@@ -360,25 +237,17 @@ function encodeCanvas(canvas, mimeType, quality) {
 		bytes[i] = binary.charCodeAt(i);
 	}
 
-	return new Blob([bytes], { type: mimeType });
+	return new Blob([bytes]);
 }
 
 export async function getFontEmbedCss(target, options, errorListener) {
-	const library = await getLibrary();
-	const node = resolveNode(target);
-	const settings = captureSettings(options, node);
-	const fontCss = await withCaptureTimeout(library.getFontEmbedCSS(node, buildOptions(options, errorListener)), settings.captureTimeoutMs, 'getFontEmbedCSS');
-	return asTextBlob(fontCss);
+	return asTextBlob(await runLibrary('getFontEmbedCSS', target, options, errorListener));
 }
 
 /**
  * Returns the live HTMLCanvasElement. Blazor marshals it as an IJSObjectReference, so the caller
  * owns it and must dispose - otherwise the canvas and its backing bitmap outlive the capture.
  */
-export async function toCanvas(target, options, errorListener) {
-	const library = await getLibrary();
-	const node = resolveNode(target);
-	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options, node);
-	return await captureStable(() => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
+export function toCanvas(target, options, errorListener) {
+	return runLibrary('toCanvas', target, options, errorListener);
 }

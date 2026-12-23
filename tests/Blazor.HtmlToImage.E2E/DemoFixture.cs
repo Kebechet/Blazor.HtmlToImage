@@ -41,6 +41,12 @@ public sealed class DemoFixture : BrowserAppFixture
             null,
             new PageWaitForFunctionOptions { Timeout = 60_000 });
 
+        // BlazingStory sets this class on <html> last. A capture that runs before it sees the page change.
+        await Page.WaitForFunctionAsync(
+            "() => document.documentElement.classList.contains('_blazing_story_ready_for_visible')",
+            null,
+            new PageWaitForFunctionOptions { Timeout = 60_000 });
+
         return Page.Locator("body");
     }
 
@@ -54,6 +60,42 @@ public sealed class DemoFixture : BrowserAppFixture
             $"{testId}-state",
             state => state.TryGetProperty("hasCaptured", out var captured) && captured.GetBoolean(),
             $"the {testId} story to finish capturing");
+    }
+
+    /// <summary>
+    /// Captures <paramref name="markup"/> through the interop module, for options and content no story shows.
+    /// </summary>
+    /// <param name="markup">Placed in a 100 x 100 px box, whose coordinates the sampled points use.</param>
+    /// <param name="options">The options as the interop receives them.</param>
+    /// <param name="points">Points whose colours are returned as "r,g,b,a".</param>
+    /// <param name="isImageLoadFailedSubscribed">Whether failed images are reported, as with a subscribed event.</param>
+    public async Task<MarkupCapture> CaptureMarkupAsync(string markup, object options, int[][]? points = null, bool isImageLoadFailedSubscribed = false)
+    {
+        var state = await Page.EvaluateAsync<System.Text.Json.JsonElement>(
+            @"async ([markup, options, points, isImageLoadFailedSubscribed]) => {
+                const interop = await import(new URL('_content/Kebechet.Blazor.HtmlToImage/html-to-image-interop.js', document.baseURI).href);
+                const poster = document.createElement('div');
+                poster.style.cssText = 'position: relative; width: 100px; height: 100px; overflow: hidden';
+                poster.innerHTML = markup;
+                document.body.append(poster);
+                const failedImages = [];
+                const errorListener = { invokeMethodAsync: async (name, url) => { failedImages.push(url); } };
+                try {
+                    const canvas = await interop.toCanvas(poster, { pixelRatio: 1, skipFonts: true, ...options }, isImageLoadFailedSubscribed ? errorListener : null);
+                    const context = canvas.getContext('2d');
+                    return { colors: points.map(([x, y]) => context.getImageData(x, y, 1, 1).data.join()), failedImages, error: null };
+                } catch (error) {
+                    return { colors: [], failedImages, error: error instanceof Error ? error.message : String(error) };
+                } finally {
+                    poster.remove();
+                }
+            }",
+            new object[] { markup, options, points ?? [], isImageLoadFailedSubscribed });
+
+        return new MarkupCapture(
+            state.GetProperty("colors").EnumerateArray().Select(x => x.GetString()!).ToArray(),
+            state.GetProperty("failedImages").EnumerateArray().Select(x => x.GetString()!).ToArray(),
+            state.GetProperty("error").GetString());
     }
 
     /// <summary>
@@ -86,3 +128,9 @@ public sealed class DemoFixture : BrowserAppFixture
             new object[] { testId, xFraction, yFraction });
     }
 }
+
+/// <summary>What <see cref="DemoFixture.CaptureMarkupAsync"/> brought back from the page.</summary>
+/// <param name="Colors">The sampled colours, empty when the capture failed.</param>
+/// <param name="FailedImages">What was reported as <c>ImageLoadFailed</c>.</param>
+/// <param name="Error">The message .NET would get, or null when the capture succeeded.</param>
+public sealed record MarkupCapture(string[] Colors, string[] FailedImages, string? Error);

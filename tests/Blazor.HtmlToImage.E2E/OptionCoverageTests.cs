@@ -1,3 +1,4 @@
+using Microsoft.Playwright;
 using Xunit;
 
 namespace Blazor.HtmlToImage.E2E;
@@ -49,13 +50,11 @@ public sealed class OptionCoverageTests
         var state = await _fixture.CaptureAsync(canvas, "broken");
 
         // Assert
-        // The poster contains one deliberately unresolvable image. Upstream reports it through
-        // onImageErrorHandler, which only fires because the demo subscribed to ImageLoadFailed -
-        // the wrapper passes no DotNetObjectReference otherwise.
+        // The poster contains one deliberately unresolvable image.
         Assert.True(
             StoryState.Int(state, "failedImages") > 0,
             $"Expected the failed image to be reported. State: {state}");
-        // ImagePlaceholder means the capture still succeeds despite the failure.
+        // The story sets ShouldLeaveBrokenImagesBlank, so the capture succeeds despite the failure.
         Assert.True(StoryState.Bool(state, "isPng"), $"Expected a PNG despite the broken image. State: {state}");
         _fixture.AssertNoJsErrors();
     }
@@ -154,13 +153,160 @@ public sealed class OptionCoverageTests
         // Assert
         Assert.True(StoryState.Bool(state, "isPng"), $"Expected a PNG. State: {state}");
         // The story sets four RequestInit members and leaves four unset - the usual way to use it.
-        // An unset member that reaches fetch() as null makes the browser reject the request, and
-        // upstream swallows that per image, so the capture still succeeds with the image blank. Only
-        // the image's own #2a9d8f in the pixels proves the fetch went through.
+        // An unset member that reaches fetch() as null makes the browser reject the request.
         var pixel = await _fixture.SamplePreviewPixelAsync("fetch", imageFraction[0], imageFraction[1]);
         Assert.True(
             Math.Abs(pixel[0] - 0x2a) <= 12 && Math.Abs(pixel[1] - 0x9d) <= 12 && Math.Abs(pixel[2] - 0x8f) <= 12,
             $"Expected the fetched #2a9d8f square in the capture, sampled rgba({pixel[0]},{pixel[1]},{pixel[2]},{pixel[3]}).");
+        _fixture.AssertNoJsErrors();
+    }
+
+    /// <summary>
+    /// A property left out is lost, and only for the elements the selector matches. Several selectors
+    /// matching one element add up.
+    /// </summary>
+    [Fact]
+    public async Task StylePropertiesBySelector_LimitsTheCopiedStylesOfMatchingElementsOnly()
+    {
+        // Arrange
+        // In the page, not in the element: a style sheet inside the element is copied along with it.
+        const string css = """
+            .square { position: absolute; top: 0; width: 20px; height: 20px; background-color: rgb(255, 0, 0); }
+            .figure { position: absolute; top: 50px; left: 0; }
+            rect { fill: rgb(0, 0, 255); stroke: rgb(0, 255, 0); stroke-width: 10px; }
+            """;
+        const string markup = """
+            <i class="square" style="left: 0"></i>
+            <i class="square" style="left: 50px"></i>
+            <svg class="figure" width="40" height="40"><rect width="40" height="40"/></svg>
+            <svg class="figure" width="40" height="40" style="left: 50px"><rect class="outlined" width="40" height="40"/></svg>
+            """;
+        int[][] points = [[10, 10], [60, 10], [20, 70], [2, 70], [70, 70], [52, 70]];
+        var options = new
+        {
+            stylePropertiesBySelector = new Dictionary<string, string[]>
+            {
+                [".square:last-of-type"] = ["position", "top", "left", "width", "height"],
+                ["svg rect"] = ["fill"],
+                [".outlined"] = ["stroke", "stroke-width"],
+            },
+        };
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await _fixture.Page.AddStyleTagAsync(new PageAddStyleTagOptions { Content = css });
+
+        // Act
+        var capture = await _fixture.CaptureMarkupAsync(markup, options, points);
+
+        // Assert
+        Assert.Null(capture.Error);
+        const string red = "255,0,0,255", blue = "0,0,255,255", green = "0,255,0,255", nothing = "0,0,0,0";
+        Assert.Equal([red, nothing, blue, blue, blue, green], capture.Colors);
+        _fixture.AssertNoJsErrors();
+    }
+
+    /// <summary>
+    /// WebKit finishes the first drawing of a large CSS background image before it has decoded the image.
+    /// </summary>
+    [Fact]
+    public async Task Capture_LargeBackgroundImage_IsDrawn()
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        const int captureCount = 3;
+        var colors = new List<string>();
+
+        // Act
+        for (var i = 0; i < captureCount; i++)
+        {
+            // Every capture gets an image of its own, because a decoded one is drawn at once.
+            var imageUrl = await _fixture.Page.EvaluateAsync<string>(
+                @"async size => {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = canvas.height = size;
+                    const context = canvas.getContext('2d');
+                    context.fillStyle = 'red';
+                    context.fillRect(0, 0, size, size);
+                    return URL.createObjectURL(await new Promise(resolve => canvas.toBlob(resolve)));
+                }",
+                1000 + i);
+            var capture = await _fixture.CaptureMarkupAsync($"<div style='height: 100px; background: url({imageUrl}) 0 0 / cover'></div>", new { }, [[50, 50]]);
+            Assert.Null(capture.Error);
+            colors.AddRange(capture.Colors);
+        }
+
+        // Assert
+        // WebKit never tells when the image is ready, so a rare blank one remains possible.
+        Assert.True(colors.Count(x => x == "255,0,0,255") >= captureCount - 1, $"Sampled: {string.Join(" | ", colors)}");
+        _fixture.AssertNoJsErrors();
+    }
+
+    [Fact]
+    public async Task ExcludeCssClasses_EmptyName_IsIgnored()
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+
+        // Act
+        var capture = await _fixture.CaptureMarkupAsync("<div style='height: 100px; background: red'></div>", new { excludeCssClasses = new[] { "" } }, [[50, 50]]);
+
+        // Assert
+        Assert.Null(capture.Error);
+        Assert.Equal(["255,0,0,255"], capture.Colors);
+        _fixture.AssertNoJsErrors();
+    }
+
+    /// <summary>The server answers each query string with a colour of its own.</summary>
+    [Theory]
+    [InlineData(null, "255,0,0,255", "0,0,255,255")]
+    [InlineData(false, "255,0,0,255", "255,0,0,255")]
+    public async Task IncludeQueryParams_UrlsDifferingInTheirQuery_AreOneImageOnlyWhenFalse(bool? includeQueryParams, params string[] expectedColors)
+    {
+        // Arrange
+        const string imageGlob = "**/img/colour.svg*";
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+        await _fixture.Page.RouteAsync(imageGlob, route => route.FulfillAsync(new RouteFulfillOptions
+        {
+            ContentType = "image/svg+xml",
+            Body = $"<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='{(route.Request.Url.Contains("red") ? "red" : "blue")}'/></svg>",
+        }));
+        const string markup = """
+            <img src="img/colour.svg?red" alt="" width="20" height="20" style="position: absolute; left: 0; top: 0">
+            <img src="img/colour.svg?blue" alt="" width="20" height="20" style="position: absolute; left: 0; top: 30px">
+            """;
+
+        try
+        {
+            // Act
+            var capture = await _fixture.CaptureMarkupAsync(markup, new { includeQueryParams }, [[10, 10], [10, 40]]);
+
+            // Assert
+            Assert.Null(capture.Error);
+            Assert.Equal(expectedColors, capture.Colors);
+            _fixture.AssertNoJsErrors();
+        }
+        finally
+        {
+            await _fixture.Page.UnrouteAsync(imageGlob);
+        }
+    }
+
+    /// <summary>Utility classes such as Tailwind's contain characters a CSS selector would read as syntax.</summary>
+    [Theory]
+    [InlineData("md:hidden")]
+    [InlineData("w-1/2")]
+    [InlineData("top-[3px]")]
+    public async Task ExcludeCssClasses_ClassWithSelectorSyntaxInItsName_ExcludesTheElement(string cssClass)
+    {
+        // Arrange
+        var markup = $"<div class='{cssClass}' style='width: 50px; height: 50px; background: red'></div>";
+        await _fixture.NavigateToStoryAsync("capture-htmltoimage--pixel-ratio");
+
+        // Act
+        var capture = await _fixture.CaptureMarkupAsync(markup, new { excludeCssClasses = new[] { cssClass } }, [[10, 10]]);
+
+        // Assert
+        Assert.Null(capture.Error);
+        Assert.Equal(["0,0,0,0"], capture.Colors);
         _fixture.AssertNoJsErrors();
     }
 }

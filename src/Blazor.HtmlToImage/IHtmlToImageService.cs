@@ -17,9 +17,8 @@ namespace Kebechet.Blazor.HtmlToImage;
 /// base64 text, roughly 33% larger.
 /// </para>
 /// <para>
-/// Cancelling the token stops the caller waiting; it does not stop the browser. html-to-image has
-/// no abort, so a cancelled capture still runs to completion (or to <c>CaptureTimeoutMs</c>) in
-/// the page and its result is discarded.
+/// Cancelling the token stops the caller waiting; it does not stop the browser. A cancelled capture
+/// still runs to completion (or to <c>CaptureTimeoutMs</c>) in the page and its result is discarded.
 /// </para>
 /// <para>
 /// Deliberately not <see cref="IAsyncDisposable"/>: the instance is scoped and shared by every
@@ -63,11 +62,6 @@ public interface IHtmlToImageService
     /// Returns the element's raw RGBA pixels with the canvas dimensions they cover - the element's
     /// size times the pixel ratio.
     /// </summary>
-    /// <remarks>
-    /// Does not call upstream's <c>toPixelData</c>, which reads the element's CSS size from a canvas
-    /// that is pixel-ratio times larger and so returns only its top-left corner on any high-density
-    /// screen.
-    /// </remarks>
     Task<PixelData> ToPixelDataAsync(ElementReference element, HtmlToImageOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <inheritdoc cref="ToPixelDataAsync(ElementReference, HtmlToImageOptions?, CancellationToken)"/>
@@ -97,27 +91,21 @@ public interface IHtmlToImageService
     Task<IJSObjectReference> ToCanvasAsync(string elementId, HtmlToImageOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Raised for every image that fails to load during a capture, carrying the source that failed.
+    /// Raised with the URL of an image that fails to load during a capture, once per URL. A CSS background
+    /// image is reported only when it cannot be downloaded.
     /// </summary>
     /// <remarks>
-    /// Raised once per render, so a capture that renders more than once (see
-    /// <see cref="HtmlToImageOptions.StabilizeAttempts"/>) reports the same image again.
+    /// It only reports. Whether the capture then fails, shows <see cref="HtmlToImageOptions.ImagePlaceholder"/>
+    /// or leaves the image blank is decided by the options; see
+    /// <see cref="HtmlToImageOptions.ShouldLeaveBrokenImagesBlank"/>. An image that fails the capture ends it, so
+    /// images after it are not reported.
     /// <para>
-    /// Upstream exposes this as the <c>onImageErrorHandler</c> option - a JavaScript callback, which
-    /// cannot be modelled as an option value. It is surfaced as an event instead, wired through a
-    /// <c>DotNetObjectReference</c> only while something is subscribed, so an unsubscribed capture
-    /// pays no interop cost.
+    /// For an image given as a data URL only the start with its media type is reported, such as
+    /// <c>data:image/png</c>.
     /// </para>
     /// <para>
-    /// The source is what upstream had assigned to the cloned image when it failed: for an image
-    /// whose bytes do not decode that is a data URL of those bytes, not the original URL. Only its
-    /// first 2048 characters are sent - enough for the media type and the first bytes that identify
-    /// it, and small enough for one Blazor Server message.
-    /// </para>
-    /// <para>
-    /// <see cref="HtmlToImageOptions.ImagePlaceholder"/> replaces an image whose fetch failed before
-    /// it reaches the clone, so with a placeholder set this event reports only images whose bytes
-    /// were fetched and then did not decode.
+    /// An unsubscribed capture pays no interop cost: the <c>DotNetObjectReference</c> behind the event is
+    /// created only while something is subscribed.
     /// </para>
     /// </remarks>
     event Action<string>? ImageLoadFailed;
