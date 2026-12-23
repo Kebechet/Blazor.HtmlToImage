@@ -120,20 +120,23 @@ Two Safari/WebKit failure modes are mitigated in the interop layer:
   blank too. Measured on a real iPhone: repeated captures converge on the complete image by the
   second or third attempt, while pre-decoding the embedded images does not help (WebKit's SVG-image
   loader does not share the page's decode cache). Captures therefore repeat until two consecutive
-  results are identical, capped by `StabilizeAttempts` (default 3 in WebKit, set 1 to opt out). A stabilised
-  capture costs at least one extra attempt (~2x a single capture), so every other engine, whose first
-  capture is already complete, takes one by default. A value you set applies to every engine.
+  results are identical, capped by `StabilizeAttempts` (default 3 in WebKit, set 1 to opt out).
 - **Captures that never return.** Safari rejects `HTMLImageElement.decode()` under memory pressure
   even for successfully loaded images, and upstream's `createImage` has no rejection path - the
   capture promise then never settles. Every capture **attempt** is bounded by `CaptureTimeoutMs`
   (default 30000): an attempt that hangs fails the capture with a descriptive error instead of
   hanging forever. The bound is per attempt, not per capture - a capture whose attempts each finish
-  just inside it can take up to `StabilizeAttempts` x `CaptureTimeoutMs` (by default 90 s in WebKit, 30 s
-  elsewhere).
+  just inside it can take up to `StabilizeAttempts` x `CaptureTimeoutMs` (90 s with 3 attempts).
 
-Subtrees with genuinely dynamic content (a running clock, an animation) never produce two identical
-captures; they take `StabilizeAttempts` captures and return the last one. Set `StabilizeAttempts = 1`
-for those.
+A stabilised capture costs at least one extra attempt (~2x a single capture), so the other engines take
+one capture by default. They stabilise too, with 3 attempts, only while an image in the element or a web
+font of the page is still loading: a capture copies the sizes of its moment, and until then an image
+without fixed dimensions is collapsed and text is measured in its fallback font. A `StabilizeAttempts`
+you set applies to every engine.
+
+Where captures are stabilised, subtrees with genuinely dynamic content (a running clock, an animation)
+never produce two identical captures; they take `StabilizeAttempts` captures and return the last one. Set
+`StabilizeAttempts = 1` for those.
 
 Both mitigations are also proposed upstream: the never-settling capture as
 https://github.com/bubkoo/html-to-image/pull/589 and the stabilisation loop as an opt-in

@@ -32,23 +32,43 @@ async function getLibrary() {
 	return library;
 }
 
-// Safari and every WKWebView - all iOS browsers, MAUI on iOS - report this vendor. Only that engine
-// rasterises before large embedded images have decoded, so only there is a second render worth its cost.
-const WEBKIT_VENDOR = 'Apple Computer, Inc.';
-const DEFAULT_STABILIZE_ATTEMPTS = navigator.vendor === WEBKIT_VENDOR ? 3 : 1;
+// Safari and every WKWebView - all iOS browsers, MAUI on iOS and Mac Catalyst - report this vendor.
+const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
+
+/**
+ * Attempts when the caller sets none. A second render is only worth its cost where the first one can be
+ * wrong: in WebKit, which rasterises before large embedded images have decoded, and in any engine while
+ * the element is still loading. A render copies the sizes of its moment, when an image without fixed
+ * dimensions is still collapsed and text is still measured in its fallback font; by the time it ends,
+ * both have usually arrived.
+ */
+function defaultStabilizeAttempts(node) {
+	return IS_WEBKIT || isStillLoading(node) ? 3 : 1;
+}
+
+function isStillLoading(node) {
+	const images = node.matches('img') ? [node] : [...node.querySelectorAll('img')];
+	if (images.some(image => !image.complete)) {
+		return true;
+	}
+
+	// A web font starts loading only once layout needs it, and an element added just now has had no layout.
+	node.getBoundingClientRect();
+	return document.fonts.status === 'loading';
+}
 
 /**
  * Wrapper-level settings that must never reach html-to-image as options.
  */
-function captureSettings(options) {
+function captureSettings(options, node) {
 	const stabilizeAttempts = options?.stabilizeAttempts;
 	const captureTimeoutMs = options?.captureTimeoutMs;
 	// The C# options are int?, so non-finite values cannot arrive via the typed API - the
 	// isFinite guards only protect direct JS callers of this module (Infinity would make the
 	// stabilisation loop unbounded, and setTimeout coerces it to an immediate 0 ms timeout).
 	return {
-		stabilizeAttempts: Number.isFinite(stabilizeAttempts) && stabilizeAttempts >= 1 ? Math.floor(stabilizeAttempts) : DEFAULT_STABILIZE_ATTEMPTS,
+		stabilizeAttempts: Number.isFinite(stabilizeAttempts) && stabilizeAttempts >= 1 ? Math.floor(stabilizeAttempts) : defaultStabilizeAttempts(node),
 		captureTimeoutMs: Number.isFinite(captureTimeoutMs) && captureTimeoutMs > 0 ? Math.floor(captureTimeoutMs) : DEFAULT_CAPTURE_TIMEOUT_MS,
 	};
 }
@@ -231,7 +251,7 @@ async function captureDataUrl(target, format, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options);
+	const settings = captureSettings(options, node);
 
 	switch (format) {
 		case 'png':
@@ -280,7 +300,7 @@ export async function toStream(target, format, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options);
+	const settings = captureSettings(options, node);
 
 	if (format === 'pixelData') {
 		// Deliberately NOT library.toPixelData: it reads getImageData at the element's CSS size from a
@@ -335,7 +355,7 @@ function encodeCanvas(canvas, mimeType, quality) {
 export async function getFontEmbedCss(target, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
-	const settings = captureSettings(options);
+	const settings = captureSettings(options, node);
 	const fontCss = await withCaptureTimeout(library.getFontEmbedCSS(node, buildOptions(options, errorListener)), settings.captureTimeoutMs, 'getFontEmbedCSS');
 	return asTextBlob(fontCss);
 }
@@ -348,6 +368,6 @@ export async function toCanvas(target, options, errorListener) {
 	const library = await getLibrary();
 	const node = resolveNode(target);
 	const resolvedOptions = buildOptions(options, errorListener);
-	const settings = captureSettings(options);
+	const settings = captureSettings(options, node);
 	return await captureStable(() => library.toCanvas(node, resolvedOptions), c => c.toDataURL(), settings, 'toCanvas');
 }
