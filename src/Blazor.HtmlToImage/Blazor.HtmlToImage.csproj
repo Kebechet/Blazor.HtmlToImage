@@ -22,8 +22,8 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;html-to-image;screenshot;png;jpeg;svg;dom-to-image;canvas;share</PackageTags>
     <!-- First three parts track the bundled html-to-image release; the fourth is this wrapper's own revision. -->
-    <Version>1.11.13.5</Version>
-    <PackageReleaseNotes>Fixed: ToPngBytesAsync and ToJpegBytesAsync were slow in the Android WebView, so in every .NET MAUI app on Android. They encoded the canvas with canvas.toBlob, which took 4.2 s there for a 1812 x 2764 PNG; they now encode with toDataURL, which took 0.1 s for the same bytes.</PackageReleaseNotes>
+    <Version>1.11.13.6</Version>
+    <PackageReleaseNotes>Faster: outside WebKit a capture now renders once instead of at least twice. Only WebKit (Safari, every iOS browser, .NET MAUI on iOS and Mac Catalyst) can leave large images blank in the first render, so only there does StabilizeAttempts still default to 3. Set StabilizeAttempts = 3 to get the old behaviour on every engine.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
