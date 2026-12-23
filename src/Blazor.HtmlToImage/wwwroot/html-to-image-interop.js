@@ -37,7 +37,7 @@ const IS_WEBKIT = navigator.vendor === 'Apple Computer, Inc.';
 const DEFAULT_STABILIZE_ATTEMPTS = 3;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30000;
 const MAX_FRAME_WAIT_MS = 500;
-// The computed styles that change a picture without moving anything. Reading all of them would cost far more.
+// The most visible computed styles. Reading all of them would cost far more.
 const VISIBLE_STYLES = ['opacity', 'visibility', 'transform', 'color', 'backgroundColor', 'backgroundImage', 'borderColor', 'borderRadius',
 	'boxShadow', 'filter', 'clipPath', 'fill', 'stroke', 'textAlign', 'textDecoration', 'fontWeight'];
 
